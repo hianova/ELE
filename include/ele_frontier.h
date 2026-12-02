@@ -240,6 +240,10 @@ typedef struct {
 int ele_em_kyp_transient_contrast(const ele_snp_t *in_snp, double rho_load,
                                   int n_steps, ele_em_kyp_sim_res_t *out);
 
+/* FFI ABI seal & canonical struct layout schema for Python ctypes verification */
+uint64_t    ele_ffi_abi_seal(void);
+const char *ele_ffi_abi_schema(void);
+
 #ifdef __cplusplus
 }
 #endif

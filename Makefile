@@ -30,11 +30,17 @@ FLOW_LEAN     := $(FLOW_DIR)/sdk/lean/Flow.lean
 FLOW_SUB_LEAN := $(wildcard $(FLOW_DIR)/core/lean/Flow/*.lean $(FLOW_DIR)/sdk/lean/Flow/*.lean)
 EEE_HDRS      := include/ele_cert.h include/ele_em.h include/ele_ckt.h include/ele_ee.h include/ele_frontier.h
 EEE_SRCS      := src/ele_cert.c src/ele_em.c src/ele_ckt.c src/ele_ee.c src/ele_frontier.c
+# Shared C17 strict baseline + FLOW includes.
+# Note on build split: EEE_CFLAGS compiles the host multiphysics engine/libele (using
+# -DELE_USE_ACCELERATE=1 + Accelerate LAPACK on Darwin), whereas BOOT_CFLAGS compiles
+# tools/ele_bootstrap.c as a Pure-GPR freestanding-style binary (no FPU/SIMD, heap, or Accelerate).
+ELE_C17_BASE  := -std=c17 -Wall -Wextra -Werror -Wpedantic
+ELE_FLOW_INC  := -I"$(FLOW_DIR)/core" -I"$(FLOW_DIR)/sdk"
 ifeq ($(UNAME_S),Darwin)
-EEE_CFLAGS    := -std=c17 -O3 -Wall -Wextra -Werror -Wpedantic -Wconversion -DELE_USE_ACCELERATE=1 -DACCELERATE_NEW_LAPACK -Iinclude -I"$(FLOW_DIR)/core" -I"$(FLOW_DIR)/sdk"
+EEE_CFLAGS    := $(ELE_C17_BASE) -O3 -Wconversion -DELE_USE_ACCELERATE=1 -DACCELERATE_NEW_LAPACK -Iinclude $(ELE_FLOW_INC)
 EEE_LDFLAGS   := -framework Accelerate -lm -pthread
 else
-EEE_CFLAGS    := -std=c17 -O3 -Wall -Wextra -Werror -Wpedantic -Wconversion -Iinclude -I"$(FLOW_DIR)/core" -I"$(FLOW_DIR)/sdk"
+EEE_CFLAGS    := $(ELE_C17_BASE) -O3 -Wconversion -Iinclude $(ELE_FLOW_INC)
 EEE_LDFLAGS   := -lm -pthread
 endif
 
@@ -80,7 +86,7 @@ NOGPR_FLAG   := $(shell $(CC) -mgeneral-regs-only -x c -c /dev/null -o /dev/null
 NOJT_FLAG    := $(shell $(CC) -fno-jump-tables -x c -c /dev/null -o /dev/null 2>/dev/null && echo -fno-jump-tables)
 NOCHK_FLAG   := $(shell $(CC) -mstack-probe-size=65536 -x c -c /dev/null -o /dev/null 2>/dev/null && echo -mstack-probe-size=65536)
 UBTRAP_FLAGS := $(shell $(CC) -fsanitize=signed-integer-overflow,shift-exponent,bounds,null,return,unreachable -fsanitize-trap=all -x c -c /dev/null -o /dev/null 2>/dev/null && echo "-fsanitize=signed-integer-overflow,shift-exponent,bounds,null,return,unreachable -fsanitize-trap=all")
-BOOT_CFLAGS  := -std=c17 $(NOGPR_FLAG) $(NOJT_FLAG) $(NOCHK_FLAG) $(UBTRAP_FLAGS) -O2 -Wall -Wextra -Wpedantic -Werror -I"$(FLOW_DIR)/core" -I"$(FLOW_DIR)/sdk" -I"$(BUILD_DIR)" -Itools
+BOOT_CFLAGS  := $(ELE_C17_BASE) $(NOGPR_FLAG) $(NOJT_FLAG) $(NOCHK_FLAG) $(UBTRAP_FLAGS) -O2 $(ELE_FLOW_INC) -I"$(BUILD_DIR)" -Itools
 
 RTL_SEEDS := rtl/ele_em_phy.sv rtl/ele_primordial.sv rtl/ele_power_phy.sv
 RTL_IPS   := $(RTL_SEEDS) $(CORE_CANON_SV)

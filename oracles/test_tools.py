@@ -201,6 +201,22 @@ def test_sdk(cli_path, tmpdir):
         s_opf2 = sess.solve_opf()
         assert s_opf2["c_ub_primal"] < s_opf["c_ub_primal"]
 
+    # ABI seal, struct layout & SHA-256 verification checks
+    abi = EleFastSession.abi_info()
+    assert abi["abi_seal"] == EleFastSession.EXPECTED_ABI_SEAL
+    assert len(str(abi["lib_sha256"])) == 64
+    for bad_call in (
+        lambda: EleFastSession._load_lib("/nonexistent/libele.dylib"),
+        lambda: EleFastSession._load_lib(expected_sha256="0" * 64),
+        lambda: EleFastSession._load_lib("/usr/lib/libSystem.B.dylib"),
+    ):
+        raised = False
+        try:
+            bad_call()
+        except (FileNotFoundError, RuntimeError):
+            raised = True
+        assert raised, "Expected EleFastSession._load_lib to reject invalid/mismatched library"
+
 
 def test_tamper_rejection(cli_path, cert_dir, tmpdir):
     # 1. Corrupt A_int entry in em_microstrip.elecert.json

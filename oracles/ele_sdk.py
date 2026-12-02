@@ -6,6 +6,7 @@ over `build/libele.{dylib,so}`, plus Touchstone .sNp / .grid helpers.
 """
 import cmath
 import ctypes
+import hashlib
 import json
 import math
 import os
@@ -13,6 +14,21 @@ import struct
 import subprocess
 import sys
 import tempfile
+
+
+def _fnv1a64(text):
+    h = 0xCBF29CE484222325
+    for b in text.encode("utf-8"):
+        h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def read_snp(path, nports_hint=0):
@@ -451,15 +467,80 @@ class EleFastSession:
     """In-process persistent ctypes grid session over libele.{dylib,so} (no file reload/spawn)."""
 
     _LIB_CACHE = {}
+    _LIB_META = {}
+    _OPF_RES_BYTES = 82064
+    _SOS2_RES_BYTES = 67664
+    _OBS_RES_BYTES = 67656
+    EXPECTED_ABI_SCHEMA = (
+        f"ele:v=11.0.0:wire=1:sz_cert=67584:sz_opf={_OPF_RES_BYTES}:"
+        f"sz_sos2={_SOS2_RES_BYTES}:sz_obs={_OBS_RES_BYTES}:"
+        "opf_off=0,8,16,24,32,40,48,56:sos2_off=0,4,8,12,16,72:obs_off=0,4,8,64:"
+        "syms=ele_grid_session_create,ele_grid_session_destroy,"
+        "ele_grid_session_set_bus_limits,ele_grid_session_set_branch_limits,"
+        "ele_grid_session_solve_opf,ele_grid_session_solve_sos2,ele_grid_session_solve_obs"
+    )
+    EXPECTED_ABI_SEAL = _fnv1a64(EXPECTED_ABI_SCHEMA)
+    REQUIRED_SYMBOLS = (
+        "ele_ffi_abi_seal",
+        "ele_ffi_abi_schema",
+        "ele_grid_session_create",
+        "ele_grid_session_destroy",
+        "ele_grid_session_set_bus_limits",
+        "ele_grid_session_set_branch_limits",
+        "ele_grid_session_solve_opf",
+        "ele_grid_session_solve_sos2",
+        "ele_grid_session_solve_obs",
+    )
 
     @classmethod
-    def _load_lib(cls, lib_path=None):
+    def _default_lib_path(cls):
+        ext = "dylib" if sys.platform == "darwin" else "so"
+        return os.path.join("build", f"libele.{ext}")
+
+    @classmethod
+    def abi_info(cls, lib_path=None):
         if lib_path is None:
-            ext = "dylib" if sys.platform == "darwin" else "so"
-            lib_path = os.path.join("build", f"libele.{ext}")
+            lib_path = cls._default_lib_path()
         key = os.path.abspath(lib_path)
+        cls._load_lib(key)
+        return dict(cls._LIB_META[key])
+
+    @classmethod
+    def _load_lib(cls, lib_path=None, expected_sha256=None):
+        if lib_path is None:
+            lib_path = cls._default_lib_path()
+        key = os.path.abspath(lib_path)
+        if not os.path.isfile(key):
+            raise FileNotFoundError(f"ELE shared library not found: {key}")
+        lib_sha256 = _sha256_file(key)
+        pinned_sha = expected_sha256 or os.environ.get("ELE_LIB_SHA256")
+        if pinned_sha and lib_sha256.lower() != pinned_sha.strip().lower():
+            raise RuntimeError(
+                f"ELE shared library SHA-256 mismatch for {key}: "
+                f"got {lib_sha256}, expected {pinned_sha.strip().lower()}"
+            )
         if key not in cls._LIB_CACHE:
             lib = ctypes.CDLL(key)
+            missing = [sym for sym in cls.REQUIRED_SYMBOLS if not hasattr(lib, sym)]
+            if missing:
+                raise RuntimeError(
+                    f"ELE shared library {key} failed ABI symbol check (missing: {', '.join(missing)})"
+                )
+            lib.ele_ffi_abi_seal.argtypes = []
+            lib.ele_ffi_abi_seal.restype = ctypes.c_uint64
+            lib.ele_ffi_abi_schema.argtypes = []
+            lib.ele_ffi_abi_schema.restype = ctypes.c_char_p
+
+            raw_schema = lib.ele_ffi_abi_schema()
+            got_schema = raw_schema.decode("utf-8") if raw_schema else ""
+            got_seal = int(lib.ele_ffi_abi_seal())
+            if got_schema != cls.EXPECTED_ABI_SCHEMA or got_seal != cls.EXPECTED_ABI_SEAL or _fnv1a64(got_schema) != got_seal:
+                raise RuntimeError(
+                    f"ELE FFI ABI seal/layout mismatch for {key}: "
+                    f"got seal=0x{got_seal:016x} schema='{got_schema}', "
+                    f"expected seal=0x{cls.EXPECTED_ABI_SEAL:016x} schema='{cls.EXPECTED_ABI_SCHEMA}'"
+                )
+
             lib.ele_grid_session_create.argtypes = [ctypes.c_char_p]
             lib.ele_grid_session_create.restype = ctypes.c_void_p
             lib.ele_grid_session_destroy.argtypes = [ctypes.c_void_p]
@@ -481,6 +562,12 @@ class EleFastSession:
                 ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_void_p
             ]
             lib.ele_grid_session_solve_obs.restype = ctypes.c_int
+            cls._LIB_META[key] = {
+                "path": key,
+                "abi_seal": got_seal,
+                "abi_schema": got_schema,
+                "lib_sha256": lib_sha256,
+            }
             cls._LIB_CACHE[key] = lib
         return cls._LIB_CACHE[key]
 
@@ -518,7 +605,7 @@ class EleFastSession:
             raise RuntimeError(f"ele_grid_session_set_branch_limits failed ({rc}) for branch {branch_idx}")
 
     def solve_opf(self):
-        buf = ctypes.create_string_buffer(82064)
+        buf = ctypes.create_string_buffer(self._OPF_RES_BYTES)
         rc = self._lib.ele_grid_session_solve_opf(self._handle, ctypes.cast(buf, ctypes.c_void_p))
         if rc != 0:
             raise RuntimeError(f"ele_grid_session_solve_opf failed ({rc})")
@@ -530,7 +617,7 @@ class EleFastSession:
         }
 
     def solve_sos2(self):
-        buf = ctypes.create_string_buffer(67664)
+        buf = ctypes.create_string_buffer(self._SOS2_RES_BYTES)
         rc = self._lib.ele_grid_session_solve_sos2(self._handle, ctypes.cast(buf, ctypes.c_void_p))
         if rc != 0:
             raise RuntimeError(f"ele_grid_session_solve_sos2 failed ({rc})")
@@ -553,7 +640,7 @@ class EleFastSession:
         else:
             kind = int(kind_or_obs)
             tid = int(target_id)
-        buf = ctypes.create_string_buffer(67656)
+        buf = ctypes.create_string_buffer(self._OBS_RES_BYTES)
         rc = self._lib.ele_grid_session_solve_obs(
             self._handle, kind, tid, float(eps), ctypes.cast(buf, ctypes.c_void_p)
         )

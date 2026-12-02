@@ -3921,12 +3921,13 @@ static int run_fab_verify(const char *build_dir) {
     return 0;
 }
 
-static void usage(const char *prog) {
-    fprintf(stderr,
-            "Usage: %s [--dsp-count <1..6>] [--max-depth <18..64>] --fir <core.fir> -o <out.sv> [--pdk <pdk.flow> --gds-out <out.gds>]\n"
+static void usage(FILE *fp, const char *prog) {
+    fprintf(fp,
+            "Usage: %s [--help|-h]\n"
+            "       %s [--dsp-count <1..6>] [--max-depth <18..64>] --fir <core.fir> -o <out.sv> [--pdk <pdk.flow> --gds-out <out.gds>]\n"
             "       %s --fir-synth <in.fir> -o <out.sv> [--pdk <pdk.flow> --gds-out <out.gds>] [--verify-fir] [--dom-mask]\n"
             "       %s --fab-verify <build_dir>\n",
-            prog, prog, prog);
+            prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
@@ -3942,7 +3943,10 @@ int main(int argc, char **argv) {
     bool        dom_mask     = false;
 
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--dsp-count") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            usage(stdout, argv[0]);
+            return 0;
+        } else if (strcmp(argv[i], "--dsp-count") == 0 && i + 1 < argc) {
             dsp_count = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--max-depth") == 0 && i + 1 < argc) {
             max_depth = atoi(argv[++i]);
@@ -3963,7 +3967,7 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--dom-mask") == 0) {
             dom_mask = true;
         } else {
-            usage(argv[0]);
+            usage(stderr, argv[0]);
             return 1;
         }
     }
@@ -3974,14 +3978,14 @@ int main(int argc, char **argv) {
 
     if (fir_synth_p != NULL) {
         if (out_path == NULL) {
-            usage(argv[0]);
+            usage(stderr, argv[0]);
             return 1;
         }
         return run_fir_synth_cmd(fir_synth_p, out_path, pdk_path, gds_out_path, verify_fir, dom_mask);
     }
 
     if (out_path == NULL || fir_path == NULL || dsp_count < 1 || dsp_count > 6 || max_depth < 18 || max_depth > 64) {
-        usage(argv[0]);
+        usage(stderr, argv[0]);
         return 1;
     }
 

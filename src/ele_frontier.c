@@ -3,6 +3,8 @@
 
 #include <inttypes.h>
 #include <math.h>
+#include <pthread.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -5823,4 +5825,56 @@ int ele_em_kyp_transient_contrast(const ele_snp_t *in_snp, double rho_load,
     out->cert.lb_val = out->rep_peak_ratio;
     out->cert.ub_val = fmin(1e9, out->orig_peak_ratio);
     return 0;
+}
+
+static pthread_once_t g_ele_abi_once = PTHREAD_ONCE_INIT;
+static char g_ele_abi_schema[512];
+static uint64_t g_ele_abi_seal = UINT64_C(0);
+
+static void ele_init_abi_seal(void) {
+    snprintf(g_ele_abi_schema, sizeof(g_ele_abi_schema),
+             "ele:v=%s:wire=%u:sz_cert=%zu:sz_opf=%zu:sz_sos2=%zu:sz_obs=%zu:"
+             "opf_off=%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu:"
+             "sos2_off=%zu,%zu,%zu,%zu,%zu,%zu:"
+             "obs_off=%zu,%zu,%zu,%zu:"
+             "syms=ele_grid_session_create,ele_grid_session_destroy,"
+             "ele_grid_session_set_bus_limits,ele_grid_session_set_branch_limits,"
+             "ele_grid_session_solve_opf,ele_grid_session_solve_sos2,ele_grid_session_solve_obs",
+             ELE_VERSION_STRING, (unsigned)ELE_CERT_WIRE_VERSION,
+             sizeof(ele_cert_record_t), sizeof(ele_grid_opf_res_t),
+             sizeof(ele_grid_sos2_res_t), sizeof(ele_grid_obs_res_t),
+             offsetof(ele_grid_opf_res_t, converged),
+             offsetof(ele_grid_opf_res_t, c_lb_dual_raw),
+             offsetof(ele_grid_opf_res_t, c_lb_cert),
+             offsetof(ele_grid_opf_res_t, c_ub_primal),
+             offsetof(ele_grid_opf_res_t, gap_abs),
+             offsetof(ele_grid_opf_res_t, gap_pct),
+             offsetof(ele_grid_opf_res_t, mu_psd_int),
+             offsetof(ele_grid_opf_res_t, delta_round_int),
+             offsetof(ele_grid_sos2_res_t, n_bus),
+             offsetof(ele_grid_sos2_res_t, d2_dim),
+             offsetof(ele_grid_sos2_res_t, n_monos4),
+             offsetof(ele_grid_sos2_res_t, converged),
+             offsetof(ele_grid_sos2_res_t, shor1_lb_cert),
+             offsetof(ele_grid_sos2_res_t, q0_mu_psd),
+             offsetof(ele_grid_obs_res_t, kind),
+             offsetof(ele_grid_obs_res_t, target_id),
+             offsetof(ele_grid_obs_res_t, cost_cap),
+             offsetof(ele_grid_obs_res_t, cost_gap_abs));
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+    for (const unsigned char *p = (const unsigned char *)g_ele_abi_schema; *p != '\0'; ++p) {
+        h ^= (uint64_t)(*p);
+        h *= UINT64_C(0x100000001b3);
+    }
+    g_ele_abi_seal = h;
+}
+
+const char *ele_ffi_abi_schema(void) {
+    pthread_once(&g_ele_abi_once, ele_init_abi_seal);
+    return g_ele_abi_schema;
+}
+
+uint64_t ele_ffi_abi_seal(void) {
+    pthread_once(&g_ele_abi_once, ele_init_abi_seal);
+    return g_ele_abi_seal;
 }
