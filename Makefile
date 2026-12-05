@@ -557,3 +557,7 @@ clean:
 	@if [ -f "$(BUILD_DIR)/cardputer_factory_backup.bin" ]; then mv "$(BUILD_DIR)/cardputer_factory_backup.bin" .cardputer_factory_backup.bin.keep; fi
 	rm -rf $(BUILD_DIR) sscb800/build
 	@if [ -f .cardputer_factory_backup.bin.keep ]; then mkdir -p $(BUILD_DIR) && mv .cardputer_factory_backup.bin.keep "$(BUILD_DIR)/cardputer_factory_backup.bin"; fi
+
+.PHONY: discover
+discover:
+	python3 ../Discover/tools/fleet_discover_pipeline.py --repo ELE
