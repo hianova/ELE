@@ -602,6 +602,7 @@ static int parse_chordal_json(char *buf, ele_full_cert_t *fc) {
             triple[1] < 0 || triple[1] >= fc->chordal_dim) {
             return -1;
         }
+        if (fc->A_sparse == NULL) return -1;
         fc->A_sparse[fc->n_sparse].r = (int)triple[0];
         fc->A_sparse[fc->n_sparse].c = (int)triple[1];
         fc->A_sparse[fc->n_sparse].val = triple[2];
@@ -611,6 +612,7 @@ static int parse_chordal_json(char *buf, ele_full_cert_t *fc) {
 
     fc->cliques = (ele_chordal_clique_t *)calloc((size_t)fc->num_cliques, sizeof(ele_chordal_clique_t));
     if (fc->cliques == NULL) return -1;
+    ele_chordal_clique_t * const cliques_arr = fc->cliques;
 
     const char *cl = find_json_key(buf, "cliques");
     if (cl == NULL || *cl != '[') return -1;
@@ -637,7 +639,7 @@ static int parse_chordal_json(char *buf, ele_full_cert_t *fc) {
         if (*obj_end != '}') return -1;
         *obj_end = '\0';
 
-        ele_chordal_clique_t *clq = &fc->cliques[c];
+        ele_chordal_clique_t *clq = &cliques_arr[c];
         clq->w_max_int = fc->rec.w_max_int;
         (void)json_get_i64(obj_start, "w_max_int", &clq->w_max_int);
         if (json_get_i64_list_bounded(obj_start, "vars", ELE_CHORDAL_MAX_CL_DIM,
@@ -1537,6 +1539,7 @@ static int elec_decode_full(const uint8_t *buf, size_t len, ele_full_cert_t *fc)
         fc->A_sparse = (ele_sparse_entry_t *)calloc((size_t)fc->sparse_cap, sizeof(ele_sparse_entry_t));
         fc->cliques = (ele_chordal_clique_t *)calloc((size_t)fc->num_cliques, sizeof(ele_chordal_clique_t));
         if (fc->A_sparse == NULL || fc->cliques == NULL) goto fail;
+        ele_chordal_clique_t * const cliques_arr = fc->cliques;
 
         if (sp_mode == UINT8_C(0)) {
             uint64_t next_min = 0U;
@@ -1580,7 +1583,7 @@ static int elec_decode_full(const uint8_t *buf, size_t len, ele_full_cert_t *fc)
         }
 
         for (int c = 0; c < fc->num_cliques; ++c) {
-            ele_chordal_clique_t *clq = &fc->cliques[c];
+            ele_chordal_clique_t *clq = &cliques_arr[c];
             uint32_t dk32 = 0U;
             if (elec_get_varu32(buf, body_len, &pos, &dk32) != 0 ||
                 dk32 < 2U || dk32 > (uint32_t)ELE_CHORDAL_MAX_CL_DIM) {
@@ -1682,6 +1685,57 @@ fail:
     return -1;
 }
 
+static int verify_chordal_full_inner(const ele_full_cert_t *fc, int dim, int n_cliques,
+                                   ele_i128 *A_target, ele_i128 *A_sum, uint8_t *seen) {
+    size_t mat_sz = (size_t)dim * (size_t)dim;
+    for (int i = 0; i < fc->n_sparse; ++i) {
+        int r_i = fc->A_sparse[i].r;
+        int c_i = fc->A_sparse[i].c;
+        int64_t val = fc->A_sparse[i].val;
+        if (r_i < 0 || r_i >= dim || c_i < r_i || c_i >= dim) return -1;
+        size_t r = (size_t)r_i, c = (size_t)c_i;
+        if (seen[r * (size_t)dim + c]) return -1;
+        seen[r * (size_t)dim + c] = 1U;
+        A_target[r * (size_t)dim + c] = (ele_i128)val;
+        A_target[c * (size_t)dim + r] = (ele_i128)val;
+    }
+
+    int64_t min_mu = 0;
+    ele_i128 neg_pen = 0;
+    for (int c = 0; c < n_cliques; ++c) {
+        const ele_chordal_clique_t *clq = &fc->cliques[c];
+        int dk = clq->dk;
+        if (dk < 2 || dk > ELE_CHORDAL_MAX_CL_DIM || clq->w_max_int <= 0) return -1;
+        for (int a = 0; a < dk; ++a) {
+            if (clq->vars[a] < 0 || clq->vars[a] >= dim) return -1;
+            for (int b = a + 1; b < dk; ++b) {
+                if (clq->vars[a] == clq->vars[b]) return -1;
+            }
+        }
+        if (ele_verify_cholesky_sdd_i64(dk, clq->S_int, clq->L_int, clq->mu_psd) != 0) return -16;
+        for (int a = 0; a < dk; ++a) {
+            size_t va = (size_t)clq->vars[a];
+            for (int b = 0; b < dk; ++b) {
+                size_t vb = (size_t)clq->vars[b];
+                A_sum[va * (size_t)dim + vb] += (ele_i128)clq->S_int[(size_t)a * (size_t)dk + (size_t)b];
+            }
+        }
+        if (c == 0 || clq->mu_psd < min_mu) min_mu = clq->mu_psd;
+        if (clq->mu_psd < 0) neg_pen += (ele_i128)clq->mu_psd * (ele_i128)clq->w_max_int;
+    }
+
+    for (size_t p = 0; p < mat_sz; ++p) {
+        if (A_sum[p] != A_target[p]) return -17;
+    }
+    if (min_mu != fc->min_clique_mu_psd) return -18;
+    ele_i128 expected_lb = (ele_i128)fc->rec.c_dual_int +
+                           neg_pen -
+                           (ele_i128)fc->rec.opf_delta_round;
+    if ((ele_i128)fc->rec.c_lb_int != expected_lb) return -19;
+    if (strcmp(fc->rec.status, "CERTIFIED") == 0 && fc->rec.c_lb_int > fc->rec.c_ub_int) return -20;
+    return 0;
+}
+
 static int verify_chordal_full(const ele_full_cert_t *fc) {
     int dim = fc->chordal_dim;
     int n_cliques = fc->num_cliques;
@@ -1695,80 +1749,14 @@ static int verify_chordal_full(const ele_full_cert_t *fc) {
     ele_i128 *A_target = (ele_i128 *)calloc(mat_sz, sizeof(ele_i128));
     ele_i128 *A_sum = (ele_i128 *)calloc(mat_sz, sizeof(ele_i128));
     uint8_t *seen = (uint8_t *)calloc(mat_sz, sizeof(uint8_t));
-    if (A_target == NULL || A_sum == NULL || seen == NULL) {
-        free(A_target); free(A_sum); free(seen);
-        return -1;
+    int rc = -1;
+    if (A_target != NULL && A_sum != NULL && seen != NULL) {
+        rc = verify_chordal_full_inner(fc, dim, n_cliques, A_target, A_sum, seen);
     }
-
-    for (int i = 0; i < fc->n_sparse; ++i) {
-        int r_i = fc->A_sparse[i].r;
-        int c_i = fc->A_sparse[i].c;
-        int64_t val = fc->A_sparse[i].val;
-        if (r_i < 0 || r_i >= dim || c_i < r_i || c_i >= dim) {
-            free(A_target); free(A_sum); free(seen);
-            return -1;
-        }
-        size_t r = (size_t)r_i, c = (size_t)c_i;
-        if (seen[r * (size_t)dim + c]) {
-            free(A_target); free(A_sum); free(seen);
-            return -1;
-        }
-        seen[r * (size_t)dim + c] = 1U;
-        A_target[r * (size_t)dim + c] = (ele_i128)val;
-        A_target[c * (size_t)dim + r] = (ele_i128)val;
-    }
-
-    int64_t min_mu = 0;
-    ele_i128 neg_pen = 0;
-    for (int c = 0; c < n_cliques; ++c) {
-        const ele_chordal_clique_t *clq = &fc->cliques[c];
-        int dk = clq->dk;
-        if (dk < 2 || dk > ELE_CHORDAL_MAX_CL_DIM || clq->w_max_int <= 0) {
-            free(A_target); free(A_sum); free(seen);
-            return -1;
-        }
-        for (int a = 0; a < dk; ++a) {
-            if (clq->vars[a] < 0 || clq->vars[a] >= dim) {
-                free(A_target); free(A_sum); free(seen);
-                return -1;
-            }
-            for (int b = a + 1; b < dk; ++b) {
-                if (clq->vars[a] == clq->vars[b]) {
-                    free(A_target); free(A_sum); free(seen);
-                    return -1;
-                }
-            }
-        }
-        if (ele_verify_cholesky_sdd_i64(dk, clq->S_int, clq->L_int, clq->mu_psd) != 0) {
-            free(A_target); free(A_sum); free(seen);
-            return -16;
-        }
-        for (int a = 0; a < dk; ++a) {
-            size_t va = (size_t)clq->vars[a];
-            for (int b = 0; b < dk; ++b) {
-                size_t vb = (size_t)clq->vars[b];
-                A_sum[va * (size_t)dim + vb] += (ele_i128)clq->S_int[(size_t)a * (size_t)dk + (size_t)b];
-            }
-        }
-        if (c == 0 || clq->mu_psd < min_mu) min_mu = clq->mu_psd;
-        if (clq->mu_psd < 0) neg_pen += (ele_i128)clq->mu_psd * (ele_i128)clq->w_max_int;
-    }
-
-    for (size_t p = 0; p < mat_sz; ++p) {
-        if (A_sum[p] != A_target[p]) {
-            free(A_target); free(A_sum); free(seen);
-            return -17;
-        }
-    }
-    free(A_target); free(A_sum); free(seen);
-
-    if (min_mu != fc->min_clique_mu_psd) return -18;
-    ele_i128 expected_lb = (ele_i128)fc->rec.c_dual_int +
-                           neg_pen -
-                           (ele_i128)fc->rec.opf_delta_round;
-    if ((ele_i128)fc->rec.c_lb_int != expected_lb) return -19;
-    if (strcmp(fc->rec.status, "CERTIFIED") == 0 && fc->rec.c_lb_int > fc->rec.c_ub_int) return -20;
-    return 0;
+    free(A_target);
+    free(A_sum);
+    free(seen);
+    return rc;
 }
 
 static int verify_full_cert(const ele_full_cert_t *fc, int verify_input_hash) {
@@ -2064,8 +2052,12 @@ int ele_cert_unpack_file(const char *bin_in_path, const char *json_out_path) {
 int ele_cert_verify_file(const char *cert_path, int verify_input_hash) {
     if (cert_path == NULL) return -1;
     ele_full_cert_t fc;
+    ele_full_cert_init(&fc);
     int lrc = load_full_cert_auto(cert_path, &fc);
-    if (lrc != 0) return lrc;
+    if (lrc != 0) {
+        ele_full_cert_free(&fc);
+        return lrc;
+    }
     int vrc = verify_full_cert(&fc, verify_input_hash);
     ele_full_cert_free(&fc);
     return vrc;

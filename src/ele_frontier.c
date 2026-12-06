@@ -699,6 +699,196 @@ static void polish_primal_twophase(const ele_grid_t *g,
     }
 }
 
+/* Attempt lightweight vset Q/V feasibility restoration after a cost-reducing Pg move */
+static int repair_qv_vset(const ele_grid_t *g, const double *pg_ctrl,
+                          double *vs_io, double *vm_warm, double *va_warm,
+                          double *pg_full_out, ele_grid_pf_res_t *pf_out,
+                          double *cost_out, int *feas_out, double *viol_out) {
+    int N = g->n_bus;
+    int ng = g->n_gen;
+    double B = g->base_mva;
+    double b_qmin[ELE_GRID_MAX_BUS] = {0}, b_qmax[ELE_GRID_MAX_BUS] = {0};
+    int b_hgen[ELE_GRID_MAX_BUS] = {0};
+    int b_rep[ELE_GRID_MAX_BUS];
+    for (int b = 0; b < N; ++b) b_rep[b] = -1;
+    for (int i = 0; i < ng; ++i) {
+        int b = g->gen[i].bus_idx;
+        b_hgen[b] = 1;
+        if (b_rep[b] < 0) b_rep[b] = i;
+        b_qmin[b] += g->gen[i].qmin_mvar / B;
+        b_qmax[b] += g->gen[i].qmax_mvar / B;
+    }
+
+    double vs_cur[ELE_GRID_MAX_GEN];
+    memcpy(vs_cur, vs_io, (size_t)ng * sizeof(double));
+    double best_c = *cost_out, best_v = *viol_out;
+    int best_f = *feas_out;
+    ele_grid_pf_res_t best_pf = *pf_out;
+    double best_pg_full[ELE_GRID_MAX_GEN];
+    memcpy(best_pg_full, pg_full_out, (size_t)ng * sizeof(double));
+
+    for (int it = 0; it < 6 && !best_f; ++it) {
+        int changed = 0;
+        for (int b = 0; b < N; ++b) {
+            if (!b_hgen[b]) continue;
+            double qg = best_pf.q_inj_pu[b] + g->bus[b].qd_mvar / B;
+            double v0 = vs_cur[b_rep[b]];
+            double vn = v0;
+            if (qg > b_qmax[b] + 1e-4) {
+                vn -= fmin(0.025, 0.02 * (qg - b_qmax[b]) + 0.003);
+            } else if (qg < b_qmin[b] - 1e-4) {
+                vn += fmin(0.025, 0.02 * (b_qmin[b] - qg) + 0.003);
+            } else if (best_pf.vm[b] < g->bus[b].vmin - 1e-5) {
+                vn += 0.006;
+            } else if (best_pf.vm[b] > g->bus[b].vmax + 1e-5) {
+                vn -= 0.006;
+            }
+            if (vn < g->bus[b].vmin) vn = g->bus[b].vmin;
+            if (vn > g->bus[b].vmax) vn = g->bus[b].vmax;
+            if (fabs(vn - v0) > 1e-6) {
+                changed = 1;
+                for (int j = 0; j < ng; ++j) {
+                    if (g->gen[j].bus_idx == b) vs_cur[j] = vn;
+                }
+            }
+        }
+        if (!changed) break;
+        double tpg[ELE_GRID_MAX_GEN], tv = 1e9;
+        int tf = 0;
+        ele_grid_pf_res_t tpf;
+        double tc = eval_primal_cost_and_viol(g, pg_ctrl, vs_cur, vm_warm, va_warm, tpg, &tpf, &tf, &tv);
+        if (!tpf.converged) break;
+        if (tf || tv < best_v) {
+            best_c = tc; best_v = tv; best_f = tf; best_pf = tpf;
+            memcpy(best_pg_full, tpg, (size_t)ng * sizeof(double));
+            memcpy(vm_warm, tpf.vm, (size_t)N * sizeof(double));
+            memcpy(va_warm, tpf.va_rad, (size_t)N * sizeof(double));
+        } else {
+            break;
+        }
+    }
+    if (best_f) {
+        memcpy(vs_io, vs_cur, (size_t)ng * sizeof(double));
+        memcpy(pg_full_out, best_pg_full, (size_t)ng * sizeof(double));
+        *pf_out = best_pf;
+        *cost_out = best_c;
+        *feas_out = best_f;
+        *viol_out = best_v;
+        return 1;
+    }
+    return 0;
+}
+
+/* Pairwise merit-order economic dispatch polish with Q/V recovery */
+static void polish_primal_pairwise(const ele_grid_t *g,
+                                   double *pg_best, double *vs_best,
+                                   ele_grid_pf_res_t *pf_best,
+                                   double *c_best_out, int *feas_best_out) {
+    if (!(*feas_best_out)) return;
+    double B = g->base_mva;
+    int ng = g->n_gen;
+    int N = g->n_bus;
+    int slack_gen = -1;
+    for (int i = 0; i < ng; ++i) {
+        if (g->gen[i].bus_idx == g->slack_idx) { slack_gen = i; break; }
+    }
+
+    double pg_cur[ELE_GRID_MAX_GEN], vs_cur[ELE_GRID_MAX_GEN];
+    double pg_full[ELE_GRID_MAX_GEN];
+    memcpy(pg_cur, pg_best, (size_t)ng * sizeof(double));
+    memcpy(vs_cur, vs_best, (size_t)ng * sizeof(double));
+    memcpy(pg_full, pg_best, (size_t)ng * sizeof(double));
+
+    double vm_warm[ELE_GRID_MAX_BUS], va_warm[ELE_GRID_MAX_BUS];
+    if (pf_best->converged) {
+        memcpy(vm_warm, pf_best->vm, (size_t)N * sizeof(double));
+        memcpy(va_warm, pf_best->va_rad, (size_t)N * sizeof(double));
+    } else {
+        for (int k = 0; k < N; ++k) { vm_warm[k] = 1.0; va_warm[k] = 0.0; }
+    }
+
+    double cur_cost = *c_best_out;
+    static const double alphas[5] = {1.0, 0.5, 0.25, 0.1, 0.03};
+    int max_sweeps = (N > 40) ? 5 : 4;
+
+    for (int sweep = 0; sweep < max_sweeps; ++sweep) {
+        int improved = 0;
+        double mc[ELE_GRID_MAX_GEN];
+        int order[ELE_GRID_MAX_GEN];
+        int n_act = 0;
+        for (int i = 0; i < ng; ++i) {
+            if (g->gen[i].pmax_mw > g->gen[i].pmin_mw + 1e-6) {
+                double pmw = pg_full[i] * B;
+                mc[i] = 2.0 * g->gen[i].c2 * B * pmw + g->gen[i].c1 * B;
+                order[n_act++] = i;
+            }
+        }
+        /* Sort ascending by marginal cost */
+        for (int a = 0; a < n_act; ++a) {
+            for (int b = a + 1; b < n_act; ++b) {
+                if (mc[order[b]] < mc[order[a]]) {
+                    int tmp = order[a]; order[a] = order[b]; order[b] = tmp;
+                }
+            }
+        }
+
+        /* Pairwise transfers from expensive generators (hi) to cheaper generators (lo) */
+        for (int ahi = n_act - 1; ahi >= 0; --ahi) {
+            int i_hi = order[ahi];
+            double pmin_hi = g->gen[i_hi].pmin_mw / B;
+            double excess = pg_full[i_hi] - pmin_hi;
+            if (excess <= 1e-4) continue;
+
+            for (int alo = 0; alo < ahi; ++alo) {
+                int i_lo = order[alo];
+                if (mc[i_hi] <= mc[i_lo] + 1e-4) break;
+                double pmax_lo = g->gen[i_lo].pmax_mw / B;
+                double room = pmax_lo - pg_full[i_lo];
+                if (room <= 1e-4) continue;
+
+                double max_dp = (excess < room) ? excess : room;
+                for (int ai = 0; ai < 5; ++ai) {
+                    double dp = alphas[ai] * max_dp;
+                    if (dp < 1e-4) continue;
+
+                    double pg_try[ELE_GRID_MAX_GEN], vs_try[ELE_GRID_MAX_GEN];
+                    memcpy(pg_try, pg_cur, (size_t)ng * sizeof(double));
+                    memcpy(vs_try, vs_cur, (size_t)ng * sizeof(double));
+
+                    if (i_hi != slack_gen) pg_try[i_hi] -= dp;
+                    if (i_lo != slack_gen) pg_try[i_lo] += dp;
+
+                    double tpg[ELE_GRID_MAX_GEN], tv = 1e9;
+                    int tf = 0;
+                    ele_grid_pf_res_t tpf;
+                    double tc = eval_primal_cost_and_viol(g, pg_try, vs_try, vm_warm, va_warm, tpg, &tpf, &tf, &tv);
+                    if (!tpf.converged) continue;
+                    if (!tf && tc < cur_cost - 1e-4 && tv < 5.0) {
+                        repair_qv_vset(g, pg_try, vs_try, vm_warm, va_warm, tpg, &tpf, &tc, &tf, &tv);
+                    }
+                    if (tf && tc < cur_cost - 1e-4) {
+                        memcpy(pg_cur, pg_try, (size_t)ng * sizeof(double));
+                        memcpy(vs_cur, vs_try, (size_t)ng * sizeof(double));
+                        memcpy(pg_full, tpg, (size_t)ng * sizeof(double));
+                        memcpy(vm_warm, tpf.vm, (size_t)N * sizeof(double));
+                        memcpy(va_warm, tpf.va_rad, (size_t)N * sizeof(double));
+                        cur_cost = tc;
+                        memcpy(pg_best, tpg, (size_t)ng * sizeof(double));
+                        memcpy(vs_best, vs_try, (size_t)ng * sizeof(double));
+                        *pf_best = tpf;
+                        *c_best_out = tc;
+                        excess = pg_full[i_hi] - pmin_hi;
+                        improved = 1;
+                        break;
+                    }
+                }
+                if (excess <= 1e-4) break;
+            }
+        }
+        if (!improved) break;
+    }
+}
+
 /* ============================================================================
  * 1. Chordal Clique Decomposition Certified AC-OPF (up to 256 Buses)
  * ============================================================================ */
@@ -897,29 +1087,40 @@ static int cmp_chord_edge_asc(const void *a, const void *b) {
     return (ea->q > eb->q) - (ea->q < eb->q);
 }
 
-int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
-                           ele_grid_chordal_res_t *out) {
-    if (g == NULL || out == NULL || g->n_bus <= 0 || g->n_bus > ELE_GRID_MAX_BUS || g->n_gen <= 0) {
-        return -1;
-    }
-    double t_start = fnow_sec();
-    memset(out, 0, sizeof(*out));
-    int N = g->n_bus;
-    int ng = g->n_gen;
-    int nb = g->n_branch;
-    double B = g->base_mva;
-    out->n_bus = N;
-    out->n_branch = nb;
+typedef struct {
+    int has_therm, has_ang;
+    double smax_pu;
+    int e_pf[16], n_pf; double v_pf[16];
+    int e_qf[16], n_qf; double v_qf[16];
+    int e_pt[16], n_pt; double v_pt[16];
+    int e_qt[16], n_qt; double v_qt[16];
+    int e_alo[16], n_alo; double v_alo[16];
+    int e_ahi[16], n_ahi; double v_ahi[16];
+    double dot_pqf, norm_qf;
+    double dot_pqt, norm_qt;
+} ch_br_t;
 
-    /* 1. MMD Chordal Elimination */
-    uint8_t *adj = (uint8_t *)calloc((size_t)N * (size_t)N, sizeof(uint8_t));
-    uint8_t *elim = (uint8_t *)calloc((size_t)N, sizeof(uint8_t));
-    clique_def_t *raw_cl = (clique_def_t *)calloc((size_t)N, sizeof(clique_def_t));
-    clique_def_t *cliques = (clique_def_t *)calloc(ELE_FRONTIER_MAX_CLIQUES, sizeof(clique_def_t));
-    if (adj == NULL || elim == NULL || raw_cl == NULL || cliques == NULL) {
-        free(adj); free(elim); free(raw_cl); free(cliques);
-        return -1;
-    }
+typedef struct {
+    int *bus_gen_cnt, *bus_gen_ids;
+    int *lam_nz_cnt, *gam_nz_cnt;
+    int *lam_eid, *gam_eid;
+    double *lam_val, *gam_val;
+    int *mv_eid0, *mv_eid1;
+    ch_br_t *brs;
+    double *S_cl, *Z_cl, *Z_prev, *W_cl, *U_cl;
+    double *lam, *gam, *mlo, *mhi;
+    double *xif, *etaf, *xit, *etat, *tlo, *thi;
+    double *best_lam, *best_gam, *best_mlo, *best_mhi;
+    double *best_xif, *best_etaf, *best_xit, *best_etat, *best_tlo, *best_thi;
+    double *Min_mat, *ev_buf, *vec_buf, *best_Z;
+    int64_t *S_all_int, *L_all_int, *mu_cl, *w_cl_int, *A_int_edge;
+} chordal_solve_bufs_t;
+
+static int chordal_mmd_inner(const ele_grid_t *g, uint8_t *adj, uint8_t *elim,
+                             clique_def_t *raw_cl, clique_def_t *cliques,
+                             int *out_n_cl, int *out_max_cl_bus) {
+    int N = g->n_bus;
+    int nb = g->n_branch;
     for (int e = 0; e < nb; ++e) {
         int u = g->branch[e].from_idx, v = g->branch[e].to_idx;
         if (u != v && u >= 0 && u < N && v >= 0 && v < N) {
@@ -944,7 +1145,6 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
         }
         if (best_v < 0) break;
         if (1 + best_deg > ELE_FRONTIER_MAX_CLIQUE_BUS) {
-            free(adj); free(elim); free(raw_cl); free(cliques);
             return -2;
         }
         clique_def_t *c = &raw_cl[step];
@@ -965,10 +1165,7 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
         qsort(c->buses, (size_t)c->n_bus_c, sizeof(int), cmp_int_asc);
         elim[best_v] = 1U;
     }
-    free(adj);
-    free(elim);
 
-    /* Prune subset cliques (keep maximal) */
     int n_cl = 0;
     for (int i = 0; i < N; ++i) {
         int is_sub = 0;
@@ -995,21 +1192,29 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
             if (r > max_cl_bus) max_cl_bus = r;
         }
     }
-    free(raw_cl);
+    *out_n_cl = n_cl;
+    *out_max_cl_bus = max_cl_bus;
+    return 0;
+}
 
-    int dim = 2 * N;
-    out->n_cliques = n_cl;
-    out->max_clique_buses = max_cl_bus;
-    out->treewidth_ub = (max_cl_bus > 0) ? (max_cl_bus - 1) : 0;
-
-    /* 2. Build unique chordal edges + occurrences */
-    int max_occ = 0;
-    for (int c = 0; c < n_cl; ++c) {
-        int dk = cliques[c].dk;
-        max_occ += dk * (dk + 1) / 2;
+static int chordal_build_cliques(const ele_grid_t *g, clique_def_t *cliques,
+                                 int *out_n_cl, int *out_max_cl_bus) {
+    int N = g->n_bus;
+    uint8_t *adj = (uint8_t *)calloc((size_t)N * (size_t)N, sizeof(uint8_t));
+    uint8_t *elim = (uint8_t *)calloc((size_t)N, sizeof(uint8_t));
+    clique_def_t *raw_cl = (clique_def_t *)calloc((size_t)N, sizeof(clique_def_t));
+    int rc = -1;
+    if (adj != NULL && elim != NULL && raw_cl != NULL) {
+        rc = chordal_mmd_inner(g, adj, elim, raw_cl, cliques, out_n_cl, out_max_cl_bus);
     }
-    chord_edge_t *tmp_edges = (chord_edge_t *)calloc((size_t)max_occ, sizeof(chord_edge_t));
-    if (tmp_edges == NULL) { free(cliques); return -1; }
+    free(adj);
+    free(elim);
+    free(raw_cl);
+    return rc;
+}
+
+static int chordal_dedup_edges_inner(const clique_def_t *cliques, int n_cl,
+                                     chord_edge_t *tmp_edges, int *out_n_edges) {
     int raw_e = 0;
     for (int c = 0; c < n_cl; ++c) {
         const clique_def_t *cl = &cliques[c];
@@ -1034,29 +1239,27 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
             tmp_edges[n_edges++] = ed;
         }
     }
-    chord_edge_t *edges = (chord_edge_t *)realloc(tmp_edges, (size_t)n_edges * sizeof(chord_edge_t));
-    if (edges == NULL) edges = tmp_edges;
-
     for (int c = 0; c < n_cl; ++c) {
         const clique_def_t *cl = &cliques[c];
         for (int a = 0; a < cl->dk; ++a) {
             for (int b = a; b < cl->dk; ++b) {
-                int eid = find_chord_edge(edges, n_edges, cl->vars[a], cl->vars[b]);
-                if (eid >= 0) ++edges[eid].mult;
+                int eid = find_chord_edge(tmp_edges, n_edges, cl->vars[a], cl->vars[b]);
+                if (eid >= 0) ++tmp_edges[eid].mult;
             }
         }
     }
     int tot_occ = 0;
     for (int i = 0; i < n_edges; ++i) {
-        edges[i].occ_off = tot_occ;
-        tot_occ += edges[i].mult;
+        tmp_edges[i].occ_off = tot_occ;
+        tot_occ += tmp_edges[i].mult;
     }
-    edge_occ_t *occs = (edge_occ_t *)calloc((size_t)tot_occ, sizeof(edge_occ_t));
-    int *occ_fill = (int *)calloc((size_t)n_edges, sizeof(int));
-    if (occs == NULL || occ_fill == NULL) {
-        free(edges); free(cliques); free(occs); free(occ_fill);
-        return -1;
-    }
+    *out_n_edges = n_edges;
+    return tot_occ;
+}
+
+static void chordal_fill_occs_inner(const clique_def_t *cliques, int n_cl,
+                                    const chord_edge_t *edges, int n_edges,
+                                    edge_occ_t *occs, int *occ_fill) {
     for (int c = 0; c < n_cl; ++c) {
         const clique_def_t *cl = &cliques[c];
         for (int a = 0; a < cl->dk; ++a) {
@@ -1071,27 +1274,69 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
             }
         }
     }
-    free(occ_fill);
+}
 
-    /* 3. Build Sparse Dual Linear Map A(y) over Chordal Edges */
-    int *bus_gen_cnt = (int *)calloc((size_t)N, sizeof(int));
-    int *bus_gen_ids = (int *)calloc((size_t)N * 16U, sizeof(int));
-    int *lam_nz_cnt = (int *)calloc((size_t)N, sizeof(int));
-    int *gam_nz_cnt = (int *)calloc((size_t)N, sizeof(int));
-    int *lam_eid = (int *)calloc((size_t)N * 256U, sizeof(int));
-    int *gam_eid = (int *)calloc((size_t)N * 256U, sizeof(int));
-    double *lam_val = (double *)calloc((size_t)N * 256U, sizeof(double));
-    double *gam_val = (double *)calloc((size_t)N * 256U, sizeof(double));
-    int *mv_eid0 = (int *)calloc((size_t)N, sizeof(int));
-    int *mv_eid1 = (int *)calloc((size_t)N, sizeof(int));
-    if (!bus_gen_cnt || !bus_gen_ids || !lam_nz_cnt || !gam_nz_cnt ||
-        !lam_eid || !gam_eid || !lam_val || !gam_val || !mv_eid0 || !mv_eid1) {
-        free(bus_gen_cnt); free(bus_gen_ids); free(lam_nz_cnt); free(gam_nz_cnt);
-        free(lam_eid); free(gam_eid); free(lam_val); free(gam_val);
-        free(mv_eid0); free(mv_eid1);
-        free(edges); free(cliques); free(occs);
-        return -1;
-    }
+static int chordal_solve_inner(const ele_grid_t *g, const char *cert_out_path,
+                               double t_start,
+                               const clique_def_t *cliques, int n_cl, int max_cl_bus,
+                               chord_edge_t *edges, int n_edges,
+                               const edge_occ_t *occs,
+                               chordal_solve_bufs_t *ws,
+                               ele_grid_chordal_res_t *out) {
+    int N = g->n_bus;
+    int ng = g->n_gen;
+    int nb = g->n_branch;
+    int dim = 2 * N;
+    double B = g->base_mva;
+    size_t cl_stride = (size_t)(2 * max_cl_bus) * (size_t)(2 * max_cl_bus);
+
+    int *bus_gen_cnt = ws->bus_gen_cnt;
+    int *bus_gen_ids = ws->bus_gen_ids;
+    int *lam_nz_cnt = ws->lam_nz_cnt;
+    int *gam_nz_cnt = ws->gam_nz_cnt;
+    int *lam_eid = ws->lam_eid;
+    int *gam_eid = ws->gam_eid;
+    double *lam_val = ws->lam_val;
+    double *gam_val = ws->gam_val;
+    int *mv_eid0 = ws->mv_eid0;
+    int *mv_eid1 = ws->mv_eid1;
+    ch_br_t *brs = ws->brs;
+
+    double *S_cl = ws->S_cl;
+    double *Z_cl = ws->Z_cl;
+    double *Z_prev = ws->Z_prev;
+    double *W_cl = ws->W_cl;
+    double *U_cl = ws->U_cl;
+    double *lam = ws->lam;
+    double *gam = ws->gam;
+    double *mlo = ws->mlo;
+    double *mhi = ws->mhi;
+    double *xif = ws->xif;
+    double *etaf = ws->etaf;
+    double *xit = ws->xit;
+    double *etat = ws->etat;
+    double *tlo = ws->tlo;
+    double *thi = ws->thi;
+    double *best_lam = ws->best_lam;
+    double *best_gam = ws->best_gam;
+    double *best_mlo = ws->best_mlo;
+    double *best_mhi = ws->best_mhi;
+    double *best_xif = ws->best_xif;
+    double *best_etaf = ws->best_etaf;
+    double *best_xit = ws->best_xit;
+    double *best_etat = ws->best_etat;
+    double *best_tlo = ws->best_tlo;
+    double *best_thi = ws->best_thi;
+    double *Min_mat = ws->Min_mat;
+    double *ev_buf = ws->ev_buf;
+    double *vec_buf = ws->vec_buf;
+    double *best_Z = ws->best_Z;
+
+    int64_t *S_all_int = ws->S_all_int;
+    int64_t *L_all_int = ws->L_all_int;
+    int64_t *mu_cl = ws->mu_cl;
+    int64_t *w_cl_int = ws->w_cl_int;
+    int64_t *A_int_edge = ws->A_int_edge;
 
     for (int i = 0; i < ng; ++i) {
         int b = g->gen[i].bus_idx;
@@ -1103,27 +1348,6 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
                               gam_eid + (size_t)k * 256U, gam_val + (size_t)k * 256U, &gam_nz_cnt[k]);
         mv_eid0[k] = find_chord_edge(edges, n_edges, k, k);
         mv_eid1[k] = find_chord_edge(edges, n_edges, N + k, N + k);
-    }
-
-    typedef struct {
-        int has_therm, has_ang;
-        double smax_pu;
-        int e_pf[16], n_pf; double v_pf[16];
-        int e_qf[16], n_qf; double v_qf[16];
-        int e_pt[16], n_pt; double v_pt[16];
-        int e_qt[16], n_qt; double v_qt[16];
-        int e_alo[16], n_alo; double v_alo[16];
-        int e_ahi[16], n_ahi; double v_ahi[16];
-        double dot_pqf, norm_qf;
-        double dot_pqt, norm_qt;
-    } ch_br_t;
-    ch_br_t *brs = (ch_br_t *)calloc((size_t)nb, sizeof(ch_br_t));
-    if (brs == NULL) {
-        free(bus_gen_cnt); free(bus_gen_ids); free(lam_nz_cnt); free(gam_nz_cnt);
-        free(lam_eid); free(gam_eid); free(lam_val); free(gam_val);
-        free(mv_eid0); free(mv_eid1);
-        free(edges); free(cliques); free(occs);
-        return -1;
     }
 
     #define PACK_BR_4X4(M4, E_OUT, V_OUT, N_OUT) do { \
@@ -1177,50 +1401,6 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
         }
     }
     #undef PACK_BR_4X4
-
-    /* 4. Per-clique dense S_c, Z_c, W_c, U_c buffers (dk <= 24 -> 576 doubles per clique) */
-    size_t cl_stride = (size_t)(2 * max_cl_bus) * (size_t)(2 * max_cl_bus);
-    double *S_cl = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
-    double *Z_cl = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
-    double *Z_prev = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
-    double *W_cl = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
-    double *U_cl = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
-    double *lam = (double *)calloc((size_t)N, sizeof(double));
-    double *gam = (double *)calloc((size_t)N, sizeof(double));
-    double *mlo = (double *)calloc((size_t)N, sizeof(double));
-    double *mhi = (double *)calloc((size_t)N, sizeof(double));
-    double *xif = (double *)calloc((size_t)nb, sizeof(double));
-    double *etaf = (double *)calloc((size_t)nb, sizeof(double));
-    double *xit = (double *)calloc((size_t)nb, sizeof(double));
-    double *etat = (double *)calloc((size_t)nb, sizeof(double));
-    double *tlo = (double *)calloc((size_t)nb, sizeof(double));
-    double *thi = (double *)calloc((size_t)nb, sizeof(double));
-    double *best_lam = (double *)calloc((size_t)N, sizeof(double));
-    double *best_gam = (double *)calloc((size_t)N, sizeof(double));
-    double *best_mlo = (double *)calloc((size_t)N, sizeof(double));
-    double *best_mhi = (double *)calloc((size_t)N, sizeof(double));
-    double *best_xif = (double *)calloc((size_t)nb, sizeof(double));
-    double *best_etaf = (double *)calloc((size_t)nb, sizeof(double));
-    double *best_xit = (double *)calloc((size_t)nb, sizeof(double));
-    double *best_etat = (double *)calloc((size_t)nb, sizeof(double));
-    double *best_tlo = (double *)calloc((size_t)nb, sizeof(double));
-    double *best_thi = (double *)calloc((size_t)nb, sizeof(double));
-    if (!S_cl || !Z_cl || !Z_prev || !W_cl || !U_cl ||
-        !lam || !gam || !mlo || !mhi || !xif || !etaf || !xit || !etat || !tlo || !thi ||
-        !best_lam || !best_gam || !best_mlo || !best_mhi || !best_xif || !best_etaf ||
-        !best_xit || !best_etat || !best_tlo || !best_thi) {
-        free(S_cl); free(Z_cl); free(Z_prev); free(W_cl); free(U_cl);
-        free(lam); free(gam); free(mlo); free(mhi);
-        free(xif); free(etaf); free(xit); free(etat); free(tlo); free(thi);
-        free(best_lam); free(best_gam); free(best_mlo); free(best_mhi);
-        free(best_xif); free(best_etaf); free(best_xit); free(best_etat);
-        free(best_tlo); free(best_thi);
-        free(brs); free(bus_gen_cnt); free(bus_gen_ids); free(lam_nz_cnt); free(gam_nz_cnt);
-        free(lam_eid); free(gam_eid); free(lam_val); free(gam_val);
-        free(mv_eid0); free(mv_eid1);
-        free(edges); free(cliques); free(occs);
-        return -1;
-    }
 
     double tot_pd_pu = 0.0;
     for (int k = 0; k < N; ++k) tot_pd_pu += fabs(g->bus[k].pd_mw / B);
@@ -1337,25 +1517,6 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
     /* 6. Chordal Dual ADMM */
     double rho = 0.05;
     int n_admm = (N > 60) ? 1400 : 800;
-    double *Min_mat = (double *)calloc(cl_stride, sizeof(double));
-    double *ev_buf = (double *)calloc((size_t)(2 * max_cl_bus), sizeof(double));
-    double *vec_buf = (double *)calloc(cl_stride, sizeof(double));
-    double *best_Z = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
-    if (!Min_mat || !ev_buf || !vec_buf || !best_Z) {
-        free(Min_mat); free(ev_buf); free(vec_buf); free(best_Z);
-        /* free rest */
-        free(S_cl); free(Z_cl); free(Z_prev); free(W_cl); free(U_cl);
-        free(lam); free(gam); free(mlo); free(mhi);
-        free(xif); free(etaf); free(xit); free(etat); free(tlo); free(thi);
-        free(best_lam); free(best_gam); free(best_mlo); free(best_mhi);
-        free(best_xif); free(best_etaf); free(best_xit); free(best_etat);
-        free(best_tlo); free(best_thi);
-        free(brs); free(bus_gen_cnt); free(bus_gen_ids); free(lam_nz_cnt); free(gam_nz_cnt);
-        free(lam_eid); free(gam_eid); free(lam_val); free(gam_val);
-        free(mv_eid0); free(mv_eid1);
-        free(edges); free(cliques); free(occs);
-        return -1;
-    }
 
     /* Helper macro to adjust A_cur incrementally by dy * span */
     double best_lb_fp = -1e18;
@@ -1681,9 +1842,7 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
         }
     }
 
-    free(Min_mat);
-
-    /* Post-ADMM Clique-Tree BFS Rank-1 Eigenvector Recovery + Uniform Lifted Seed for Feasibility */
+    /* 7. Anytime Diagonal Shift per Clique + Exact Integer Clique-Sum Certification */
     {
         double xr[ELE_GRID_MAX_BUS] = {0}, xi[ELE_GRID_MAX_BUS] = {0};
         uint8_t bus_set[ELE_GRID_MAX_BUS] = {0};
@@ -1763,28 +1922,62 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
         /* Dual-LMP economic dispatch seed from converged dual prices best_lam[] */
         {
             double pg_lmp[ELE_GRID_MAX_GEN];
+            double rc_lmp[ELE_GRID_MAX_GEN];
+            int ord_lmp[ELE_GRID_MAX_GEN];
             double pd_tot = 0.0, p_sum = 0.0;
             for (int k = 0; k < N; ++k) pd_tot += g->bus[k].pd_mw / B + g->bus[k].gs_mw / B;
+            int has_quad = 0;
             for (int i = 0; i < ng; ++i) {
-                const ele_grid_gen_t *gn = &g->gen[i];
-                int b = gn->bus_idx;
-                double a2 = gn->c2 * B * B, a1 = gn->c1 * B;
-                double reg2 = (a2 > 1e-6) ? a2 : (0.05 * c_scale);
-                double pg = (best_lam[b] - a1) / (2.0 * reg2);
-                double pmin = gn->pmin_mw / B, pmax = gn->pmax_mw / B;
-                if (pg < pmin) pg = pmin;
-                if (pg > pmax) pg = pmax;
-                pg_lmp[i] = pg;
-                p_sum += pg;
+                if (g->gen[i].c2 * B * B > 1e-6) { has_quad = 1; break; }
             }
-            if (p_sum > 1e-6) {
-                double tgt = 1.02 * pd_tot;
-                double sc = tgt / p_sum;
+            if (has_quad) {
                 for (int i = 0; i < ng; ++i) {
-                    double pmin = g->gen[i].pmin_mw / B, pmax = g->gen[i].pmax_mw / B;
-                    pg_lmp[i] *= sc;
-                    if (pg_lmp[i] < pmin) pg_lmp[i] = pmin;
-                    if (pg_lmp[i] > pmax) pg_lmp[i] = pmax;
+                    const ele_grid_gen_t *gn = &g->gen[i];
+                    int b = gn->bus_idx;
+                    double a2 = gn->c2 * B * B, a1 = gn->c1 * B;
+                    double reg2 = (a2 > 1e-6) ? a2 : (0.05 * c_scale);
+                    double pg = (best_lam[b] - a1) / (2.0 * reg2);
+                    double pmin = gn->pmin_mw / B, pmax = gn->pmax_mw / B;
+                    if (pg < pmin) pg = pmin;
+                    if (pg > pmax) pg = pmax;
+                    pg_lmp[i] = pg;
+                    p_sum += pg;
+                }
+                if (p_sum > 1e-6) {
+                    double tgt = 1.02 * pd_tot;
+                    double sc = tgt / p_sum;
+                    for (int i = 0; i < ng; ++i) {
+                        double pmin = g->gen[i].pmin_mw / B, pmax = g->gen[i].pmax_mw / B;
+                        pg_lmp[i] *= sc;
+                        if (pg_lmp[i] < pmin) pg_lmp[i] = pmin;
+                        if (pg_lmp[i] > pmax) pg_lmp[i] = pmax;
+                    }
+                }
+            } else {
+                double rem = 1.015 * pd_tot;
+                for (int i = 0; i < ng; ++i) {
+                    const ele_grid_gen_t *gn = &g->gen[i];
+                    int b = gn->bus_idx;
+                    pg_lmp[i] = gn->pmin_mw / B;
+                    rem -= pg_lmp[i];
+                    rc_lmp[i] = gn->c1 * B - best_lam[b];
+                    ord_lmp[i] = i;
+                }
+                for (int a = 0; a < ng; ++a) {
+                    for (int b = a + 1; b < ng; ++b) {
+                        if (rc_lmp[ord_lmp[b]] < rc_lmp[ord_lmp[a]]) {
+                            int tmp = ord_lmp[a]; ord_lmp[a] = ord_lmp[b]; ord_lmp[b] = tmp;
+                        }
+                    }
+                }
+                for (int a = 0; a < ng && rem > 0.0; ++a) {
+                    int idx = ord_lmp[a];
+                    double room = g->gen[idx].pmax_mw / B - pg_lmp[idx];
+                    if (room > 0.0) {
+                        double add = (room < rem) ? room : rem;
+                        pg_lmp[idx] += add;
+                        rem -= add;
+                    }
                 }
             }
             c3 = 1e18; f3 = 0;
@@ -1813,6 +2006,7 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
                 pf_best = pf3;
             }
         }
+        polish_primal_pairwise(g, pg_best, vs_best, &pf_best, &c_ub, &feas_best);
     }
 
     /* 7. Anytime Diagonal Shift per Clique + Exact Integer Clique-Sum Certification */
@@ -1887,27 +2081,6 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
     const int64_t Q_A = 10000000; /* 10^7 */
     const int64_t opf_scale = S_V * S_V * Q_A; /* 10^13 */
 
-    int64_t *S_all_int = (int64_t *)calloc((size_t)n_cl * cl_stride, sizeof(int64_t));
-    int64_t *L_all_int = (int64_t *)calloc((size_t)n_cl * cl_stride, sizeof(int64_t));
-    int64_t *mu_cl = (int64_t *)calloc((size_t)n_cl, sizeof(int64_t));
-    int64_t *w_cl_int = (int64_t *)calloc((size_t)n_cl, sizeof(int64_t));
-    int64_t *A_int_edge = (int64_t *)calloc((size_t)n_edges, sizeof(int64_t));
-    if (!S_all_int || !L_all_int || !mu_cl || !w_cl_int || !A_int_edge) {
-        free(S_all_int); free(L_all_int); free(mu_cl); free(w_cl_int); free(A_int_edge);
-        free(ev_buf); free(vec_buf); free(best_Z);
-        free(S_cl); free(Z_cl); free(Z_prev); free(W_cl); free(U_cl);
-        free(lam); free(gam); free(mlo); free(mhi);
-        free(xif); free(etaf); free(xit); free(etat); free(tlo); free(thi);
-        free(best_lam); free(best_gam); free(best_mlo); free(best_mhi);
-        free(best_xif); free(best_etaf); free(best_xit); free(best_etat);
-        free(best_tlo); free(best_thi);
-        free(brs); free(bus_gen_cnt); free(bus_gen_ids); free(lam_nz_cnt); free(gam_nz_cnt);
-        free(lam_eid); free(gam_eid); free(lam_val); free(gam_val);
-        free(mv_eid0); free(mv_eid1);
-        free(edges); free(cliques); free(occs);
-        return -1;
-    }
-
     /* Quantize Z_c -> S_all_int[c], sum into A_int_edge, and fold exact A(y) - sum S_c discrepancy into c_dual & opf_delta_round */
     for (int c = 0; c < n_cl; ++c) {
         int dk = cliques[c].dk;
@@ -1966,18 +2139,6 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
         const int64_t *Sc_i = S_all_int + (size_t)c * cl_stride;
         int64_t *Lc_i = L_all_int + (size_t)c * cl_stride;
         if (ele_cert_cholesky_sdd_i64(dk, Sc_i, Lc_i, &mu_cl[c]) != 0) {
-            free(S_all_int); free(L_all_int); free(mu_cl); free(w_cl_int); free(A_int_edge);
-            free(ev_buf); free(vec_buf); free(best_Z);
-            free(S_cl); free(Z_cl); free(Z_prev); free(W_cl); free(U_cl);
-            free(lam); free(gam); free(mlo); free(mhi);
-            free(xif); free(etaf); free(xit); free(etat); free(tlo); free(thi);
-            free(best_lam); free(best_gam); free(best_mlo); free(best_mhi);
-            free(best_xif); free(best_etaf); free(best_xit); free(best_etat);
-            free(best_tlo); free(best_thi);
-            free(brs); free(bus_gen_cnt); free(bus_gen_ids); free(lam_nz_cnt); free(gam_nz_cnt);
-            free(lam_eid); free(gam_eid); free(lam_val); free(gam_val);
-            free(mv_eid0); free(mv_eid1);
-            free(edges); free(cliques); free(occs);
             return -1;
         }
         if (c == 0 || mu_cl[c] < min_mu) min_mu = mu_cl[c];
@@ -1999,6 +2160,7 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
     int certified = (feas_best && c_lb_int <= c_ub_int) ? 1 : 0;
     const char *status_str = certified ? "CERTIFIED" : "VETOED";
 
+    int ret = 0;
     if (cert_out_path != NULL) {
         size_t clen = strlen(cert_out_path);
         int want_bin = (clen >= 4U && strcmp(cert_out_path + clen - 4U, ".bin") == 0);
@@ -2010,18 +2172,6 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
         }
         FILE *cf = fopen(json_target, "w");
         if (cf == NULL) {
-            free(S_all_int); free(L_all_int); free(mu_cl); free(w_cl_int); free(A_int_edge);
-            free(ev_buf); free(vec_buf); free(best_Z);
-            free(S_cl); free(Z_cl); free(Z_prev); free(W_cl); free(U_cl);
-            free(lam); free(gam); free(mlo); free(mhi);
-            free(xif); free(etaf); free(xit); free(etat); free(tlo); free(thi);
-            free(best_lam); free(best_gam); free(best_mlo); free(best_mhi);
-            free(best_xif); free(best_etaf); free(best_xit); free(best_etat);
-            free(best_tlo); free(best_thi);
-            free(brs); free(bus_gen_cnt); free(bus_gen_ids); free(lam_nz_cnt); free(gam_nz_cnt);
-            free(lam_eid); free(gam_eid); free(lam_val); free(gam_val);
-            free(mv_eid0); free(mv_eid1);
-            free(edges); free(cliques); free(occs);
             return -1;
         }
         fprintf(cf, "{\n");
@@ -2119,20 +2269,166 @@ int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
         out->gen_pg_mw[i] = pg_best[i] * B;
         out->gen_vset[i] = vs_best[i];
     }
+    return ret;
+}
 
-    free(S_all_int); free(L_all_int); free(mu_cl); free(w_cl_int); free(A_int_edge);
-    free(ev_buf); free(vec_buf); free(best_Z);
-    free(S_cl); free(Z_cl); free(Z_prev); free(W_cl); free(U_cl);
-    free(lam); free(gam); free(mlo); free(mhi);
-    free(xif); free(etaf); free(xit); free(etat); free(tlo); free(thi);
-    free(best_lam); free(best_gam); free(best_mlo); free(best_mhi);
-    free(best_xif); free(best_etaf); free(best_xit); free(best_etat);
-    free(best_tlo); free(best_thi);
-    free(brs); free(bus_gen_cnt); free(bus_gen_ids); free(lam_nz_cnt); free(gam_nz_cnt);
-    free(lam_eid); free(gam_eid); free(lam_val); free(gam_val);
-    free(mv_eid0); free(mv_eid1);
-    free(edges); free(cliques); free(occs);
-    return 0;
+static int chordal_solve_with_bufs(const ele_grid_t *g, const char *cert_out_path,
+                                   double t_start,
+                                   const clique_def_t *cliques, int n_cl, int max_cl_bus,
+                                   chord_edge_t *edges, int n_edges,
+                                   const edge_occ_t *occs,
+                                   ele_grid_chordal_res_t *out) {
+    int N = g->n_bus;
+    int nb = g->n_branch;
+    size_t cl_stride = (size_t)(2 * max_cl_bus) * (size_t)(2 * max_cl_bus);
+    chordal_solve_bufs_t ws = {0};
+
+    ws.bus_gen_cnt = (int *)calloc((size_t)N, sizeof(int));
+    ws.bus_gen_ids = (int *)calloc((size_t)N * 16U, sizeof(int));
+    ws.lam_nz_cnt = (int *)calloc((size_t)N, sizeof(int));
+    ws.gam_nz_cnt = (int *)calloc((size_t)N, sizeof(int));
+    ws.lam_eid = (int *)calloc((size_t)N * 256U, sizeof(int));
+    ws.gam_eid = (int *)calloc((size_t)N * 256U, sizeof(int));
+    ws.lam_val = (double *)calloc((size_t)N * 256U, sizeof(double));
+    ws.gam_val = (double *)calloc((size_t)N * 256U, sizeof(double));
+    ws.mv_eid0 = (int *)calloc((size_t)N, sizeof(int));
+    ws.mv_eid1 = (int *)calloc((size_t)N, sizeof(int));
+    ws.brs = (ch_br_t *)calloc((size_t)nb, sizeof(ch_br_t));
+
+    ws.S_cl = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
+    ws.Z_cl = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
+    ws.Z_prev = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
+    ws.W_cl = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
+    ws.U_cl = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
+    ws.lam = (double *)calloc((size_t)N, sizeof(double));
+    ws.gam = (double *)calloc((size_t)N, sizeof(double));
+    ws.mlo = (double *)calloc((size_t)N, sizeof(double));
+    ws.mhi = (double *)calloc((size_t)N, sizeof(double));
+    ws.xif = (double *)calloc((size_t)nb, sizeof(double));
+    ws.etaf = (double *)calloc((size_t)nb, sizeof(double));
+    ws.xit = (double *)calloc((size_t)nb, sizeof(double));
+    ws.etat = (double *)calloc((size_t)nb, sizeof(double));
+    ws.tlo = (double *)calloc((size_t)nb, sizeof(double));
+    ws.thi = (double *)calloc((size_t)nb, sizeof(double));
+    ws.best_lam = (double *)calloc((size_t)N, sizeof(double));
+    ws.best_gam = (double *)calloc((size_t)N, sizeof(double));
+    ws.best_mlo = (double *)calloc((size_t)N, sizeof(double));
+    ws.best_mhi = (double *)calloc((size_t)N, sizeof(double));
+    ws.best_xif = (double *)calloc((size_t)nb, sizeof(double));
+    ws.best_etaf = (double *)calloc((size_t)nb, sizeof(double));
+    ws.best_xit = (double *)calloc((size_t)nb, sizeof(double));
+    ws.best_etat = (double *)calloc((size_t)nb, sizeof(double));
+    ws.best_tlo = (double *)calloc((size_t)nb, sizeof(double));
+    ws.best_thi = (double *)calloc((size_t)nb, sizeof(double));
+    ws.Min_mat = (double *)calloc(cl_stride, sizeof(double));
+    ws.ev_buf = (double *)calloc((size_t)(2 * max_cl_bus), sizeof(double));
+    ws.vec_buf = (double *)calloc(cl_stride, sizeof(double));
+    ws.best_Z = (double *)calloc((size_t)n_cl * cl_stride, sizeof(double));
+
+    ws.S_all_int = (int64_t *)calloc((size_t)n_cl * cl_stride, sizeof(int64_t));
+    ws.L_all_int = (int64_t *)calloc((size_t)n_cl * cl_stride, sizeof(int64_t));
+    ws.mu_cl = (int64_t *)calloc((size_t)n_cl, sizeof(int64_t));
+    ws.w_cl_int = (int64_t *)calloc((size_t)n_cl, sizeof(int64_t));
+    ws.A_int_edge = (int64_t *)calloc((size_t)n_edges, sizeof(int64_t));
+
+    int ok = ws.bus_gen_cnt && ws.bus_gen_ids && ws.lam_nz_cnt && ws.gam_nz_cnt &&
+             ws.lam_eid && ws.gam_eid && ws.lam_val && ws.gam_val &&
+             ws.mv_eid0 && ws.mv_eid1 && ws.brs &&
+             ws.S_cl && ws.Z_cl && ws.Z_prev && ws.W_cl && ws.U_cl &&
+             ws.lam && ws.gam && ws.mlo && ws.mhi &&
+             ws.xif && ws.etaf && ws.xit && ws.etat && ws.tlo && ws.thi &&
+             ws.best_lam && ws.best_gam && ws.best_mlo && ws.best_mhi &&
+             ws.best_xif && ws.best_etaf && ws.best_xit && ws.best_etat &&
+             ws.best_tlo && ws.best_thi &&
+             ws.Min_mat && ws.ev_buf && ws.vec_buf && ws.best_Z &&
+             ws.S_all_int && ws.L_all_int && ws.mu_cl && ws.w_cl_int && ws.A_int_edge;
+
+    int rc = ok ? chordal_solve_inner(g, cert_out_path, t_start, cliques, n_cl, max_cl_bus,
+                                      edges, n_edges, occs, &ws, out) : -1;
+
+    free(ws.S_all_int); free(ws.L_all_int); free(ws.mu_cl); free(ws.w_cl_int); free(ws.A_int_edge);
+    free(ws.Min_mat); free(ws.ev_buf); free(ws.vec_buf); free(ws.best_Z);
+    free(ws.S_cl); free(ws.Z_cl); free(ws.Z_prev); free(ws.W_cl); free(ws.U_cl);
+    free(ws.lam); free(ws.gam); free(ws.mlo); free(ws.mhi);
+    free(ws.xif); free(ws.etaf); free(ws.xit); free(ws.etat); free(ws.tlo); free(ws.thi);
+    free(ws.best_lam); free(ws.best_gam); free(ws.best_mlo); free(ws.best_mhi);
+    free(ws.best_xif); free(ws.best_etaf); free(ws.best_xit); free(ws.best_etat);
+    free(ws.best_tlo); free(ws.best_thi);
+    free(ws.brs); free(ws.bus_gen_cnt); free(ws.bus_gen_ids); free(ws.lam_nz_cnt); free(ws.gam_nz_cnt);
+    free(ws.lam_eid); free(ws.gam_eid); free(ws.lam_val); free(ws.gam_val);
+    free(ws.mv_eid0); free(ws.mv_eid1);
+    return rc;
+}
+
+static int chordal_with_occs(const ele_grid_t *g, const char *cert_out_path,
+                             double t_start,
+                             const clique_def_t *cliques, int n_cl, int max_cl_bus,
+                             chord_edge_t *edges, int n_edges, int tot_occ,
+                             ele_grid_chordal_res_t *out) {
+    edge_occ_t *occs = (edge_occ_t *)calloc((size_t)(tot_occ > 0 ? tot_occ : 1), sizeof(edge_occ_t));
+    int *occ_fill = (int *)calloc((size_t)(n_edges > 0 ? n_edges : 1), sizeof(int));
+    int ok = (occs != NULL && occ_fill != NULL);
+    if (ok) {
+        chordal_fill_occs_inner(cliques, n_cl, edges, n_edges, occs, occ_fill);
+    }
+    free(occ_fill);
+    int rc = ok ? chordal_solve_with_bufs(g, cert_out_path, t_start, cliques, n_cl, max_cl_bus,
+                                          edges, n_edges, occs, out) : -1;
+    free(occs);
+    return rc;
+}
+
+static int chordal_with_edges(const ele_grid_t *g, const char *cert_out_path,
+                              double t_start,
+                              const clique_def_t *cliques, int n_cl, int max_cl_bus,
+                              ele_grid_chordal_res_t *out) {
+    if (cliques == NULL) return -1;
+    int max_occ = 0;
+    for (int c = 0; c < n_cl; ++c) {
+        int dk = cliques[c].dk;
+        max_occ += dk * (dk + 1) / 2;
+    }
+    chord_edge_t *tmp_edges = (chord_edge_t *)calloc((size_t)(max_occ > 0 ? max_occ : 1), sizeof(chord_edge_t));
+    int n_edges = 0, tot_occ = 0;
+    if (tmp_edges != NULL) {
+        tot_occ = chordal_dedup_edges_inner(cliques, n_cl, tmp_edges, &n_edges);
+    }
+    chord_edge_t *edges = (tmp_edges != NULL && n_edges > 0)
+        ? (chord_edge_t *)calloc((size_t)n_edges, sizeof(chord_edge_t)) : NULL;
+    if (tmp_edges != NULL && edges != NULL) {
+        memcpy(edges, tmp_edges, (size_t)n_edges * sizeof(chord_edge_t));
+    }
+    free(tmp_edges);
+    int rc = (edges != NULL)
+        ? chordal_with_occs(g, cert_out_path, t_start, cliques, n_cl, max_cl_bus,
+                            edges, n_edges, tot_occ, out)
+        : -1;
+    free(edges);
+    return rc;
+}
+
+int ele_grid_acopf_chordal(const ele_grid_t *g, const char *cert_out_path,
+                           ele_grid_chordal_res_t *out) {
+    if (g == NULL || out == NULL || g->n_bus <= 0 || g->n_bus > ELE_GRID_MAX_BUS || g->n_gen <= 0) {
+        return -1;
+    }
+    double t_start = fnow_sec();
+    memset(out, 0, sizeof(*out));
+    out->n_bus = g->n_bus;
+    out->n_branch = g->n_branch;
+
+    clique_def_t *cliques = (clique_def_t *)calloc(ELE_FRONTIER_MAX_CLIQUES, sizeof(clique_def_t));
+    if (cliques == NULL) return -1;
+    int n_cl = 0, max_cl_bus = 0;
+    int rc = chordal_build_cliques(g, cliques, &n_cl, &max_cl_bus);
+    if (rc == 0) {
+        out->n_cliques = n_cl;
+        out->max_clique_buses = max_cl_bus;
+        out->treewidth_ub = (max_cl_bus > 0) ? (max_cl_bus - 1) : 0;
+        rc = chordal_with_edges(g, cert_out_path, t_start, cliques, n_cl, max_cl_bus, out);
+    }
+    free(cliques);
+    return rc;
 }
 
 /* ============================================================================
@@ -3239,7 +3535,10 @@ int ele_grid_acopf_sos2_cert(const ele_grid_t *g, const char *cert_out_path,
         vm2_max_tot += x_max_bus[k] * x_max_bus[k];
     }
     double *mono_bnd = (double *)calloc((size_t)nm, sizeof(double));
-    if (mono_bnd == NULL) return -1;
+    int sos2_ret = 0;
+    if (mono_bnd == NULL) {
+        sos2_ret = -1;
+    } else {
     for (int m = 0; m < nm; ++m) {
         double mb = 1.0;
         for (int d = 0; d < ms[m].deg; ++d) {
@@ -3642,15 +3941,16 @@ int ele_grid_acopf_sos2_cert(const ele_grid_t *g, const char *cert_out_path,
             if (want_bin) {
                 if (ele_cert_pack_file(tmp_json, cert_out_path) != 0) {
                     remove(tmp_json);
-                    free(A_sum);
-                    return -1;
+                    sos2_ret = -1;
+                } else {
+                    remove(tmp_json);
                 }
-                remove(tmp_json);
             }
             free(A_sum);
         }
     } else {
         sos2_fill_fallback(g, &shor1, d_even, cert_out_path, out);
+    }
     }
 
     free(mono_bnd);
@@ -3660,7 +3960,7 @@ int ele_grid_acopf_sos2_cert(const ele_grid_t *g, const char *cert_out_path,
     free(r_d); free(hinv_rd); free(rhs_d); free(nu); free(nu_try); free(dnu);
     free(r_p); free(rhs_nu); free(y_tmp); free(V_all); free(ev_all); free(V_try); free(ev_try);
     free(best_Q_all); free(best_L_all);
-    return 0;
+    return sos2_ret;
 }
 
 /* ============================================================================
@@ -4499,7 +4799,10 @@ int ele_em_maxwell_bound(double kl, double zeta, double xi0, int n_cells,
     out->tightening_ratio = (p_glob > 1e-12) ? (out->p_local_ub_cert / p_glob) : 1.0;
 
     /* 3. SEARU Binary Mask Optimization (deterministic seeded greedy + 1/2-bit ascent) */
-    uint32_t full_mask = (M < 32) ? ((1U << M) - 1U) : 0xFFFFFFFFU;
+    uint32_t full_mask = 0U;
+    for (int k = 0; k < M && k < 32; ++k) {
+        full_mask = (full_mask << 1U) | 1U;
+    }
     uint32_t seeds[6] = {
         full_mask,
         0x55555555U & full_mask,

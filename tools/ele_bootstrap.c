@@ -1440,7 +1440,8 @@ static void emit_sv(FILE *fp, int dsp_count, int max_depth, int k_rad, uint32_t 
         ++st_w;
     }
 
-    const int rad_iters = 64 / k_rad;
+    const int k_rad_safe = (k_rad > 0) ? k_rad : 1;
+    const int rad_iters = 64 / k_rad_safe;
     int       iter_w    = 1;
     while ((1 << iter_w) < rad_iters) {
         ++iter_w;
