@@ -808,8 +808,13 @@ static void polish_primal_pairwise(const ele_grid_t *g,
     }
 
     double cur_cost = *c_best_out;
-    static const double alphas[5] = {1.0, 0.5, 0.25, 0.1, 0.03};
-    int max_sweeps = (N > 40) ? 5 : 4;
+    static const double alphas[6] = {1.0, 0.5, 0.25, 0.1, 0.03, 0.008};
+    int max_sweeps = (N > 40) ? 10 : 5;
+    int bus_pv_rep[ELE_GRID_MAX_BUS];
+    for (int b = 0; b < N; ++b) bus_pv_rep[b] = -1;
+    for (int i = 0; i < ng; ++i) {
+        if (bus_pv_rep[g->gen[i].bus_idx] < 0) bus_pv_rep[g->gen[i].bus_idx] = i;
+    }
 
     for (int sweep = 0; sweep < max_sweeps; ++sweep) {
         int improved = 0;
@@ -847,8 +852,21 @@ static void polish_primal_pairwise(const ele_grid_t *g,
                 if (room <= 1e-4) continue;
 
                 double max_dp = (excess < room) ? excess : room;
-                for (int ai = 0; ai < 5; ++ai) {
-                    double dp = alphas[ai] * max_dp;
+                double dp_list[8];
+                int n_dp = 0;
+                double c2_sum = g->gen[i_hi].c2 + g->gen[i_lo].c2;
+                if (c2_sum > 1e-12) {
+                    double dp_eq = (mc[i_hi] - mc[i_lo]) / (2.0 * B * B * c2_sum);
+                    if (dp_eq > max_dp) dp_eq = max_dp;
+                    if (dp_eq > 1e-4) {
+                        dp_list[n_dp++] = dp_eq;
+                        if (0.5 * dp_eq > 1e-4) dp_list[n_dp++] = 0.5 * dp_eq;
+                    }
+                }
+                for (int ai = 0; ai < 6; ++ai) dp_list[n_dp++] = alphas[ai] * max_dp;
+
+                for (int ai = 0; ai < n_dp; ++ai) {
+                    double dp = dp_list[ai];
                     if (dp < 1e-4) continue;
 
                     double pg_try[ELE_GRID_MAX_GEN], vs_try[ELE_GRID_MAX_GEN];
@@ -883,6 +901,78 @@ static void polish_primal_pairwise(const ele_grid_t *g,
                     }
                 }
                 if (excess <= 1e-4) break;
+            }
+        }
+
+        /* Single-generator slack-coupled fine coordinate trim (captures loss sensitivities) */
+        double fine_frac = (sweep < 3) ? 0.04 : 0.01;
+        for (int i = 0; i < ng; ++i) {
+            if (i == slack_gen || g->gen[i].pmax_mw <= g->gen[i].pmin_mw + 1e-6) continue;
+            double pmin = g->gen[i].pmin_mw / B, pmax = g->gen[i].pmax_mw / B;
+            double dp = fine_frac * (pmax - pmin);
+            if (dp < 1e-4) continue;
+            double orig = pg_cur[i];
+            for (int s = 0; s < 2; ++s) {
+                double cand = orig + ((s == 0) ? dp : -dp);
+                if (cand < pmin) cand = pmin;
+                if (cand > pmax) cand = pmax;
+                if (fabs(cand - orig) < 1e-5) continue;
+                double pg_try[ELE_GRID_MAX_GEN];
+                memcpy(pg_try, pg_cur, (size_t)ng * sizeof(double));
+                pg_try[i] = cand;
+                double tpg[ELE_GRID_MAX_GEN], tv = 1e9;
+                int tf = 0;
+                ele_grid_pf_res_t tpf;
+                double tc = eval_primal_cost_and_viol(g, pg_try, vs_cur, vm_warm, va_warm, tpg, &tpf, &tf, &tv);
+                if (tpf.converged && tf && tc < cur_cost - 1e-4) {
+                    orig = cand;
+                    memcpy(pg_cur, pg_try, (size_t)ng * sizeof(double));
+                    memcpy(pg_full, tpg, (size_t)ng * sizeof(double));
+                    memcpy(vm_warm, tpf.vm, (size_t)N * sizeof(double));
+                    memcpy(va_warm, tpf.va_rad, (size_t)N * sizeof(double));
+                    cur_cost = tc;
+                    memcpy(pg_best, tpg, (size_t)ng * sizeof(double));
+                    memcpy(vs_best, vs_cur, (size_t)ng * sizeof(double));
+                    *pf_best = tpf;
+                    *c_best_out = tc;
+                    improved = 1;
+                }
+            }
+        }
+
+        /* Coordinated PV voltage lift/trim to shave I^2*R branch losses after Pg transfer */
+        double v_step = (sweep < 2) ? 0.012 : 0.004;
+        for (int b = 0; b < N; ++b) {
+            if (bus_pv_rep[b] < 0) continue;
+            double vmin = g->bus[b].vmin, vmax = g->bus[b].vmax;
+            double orig_v = vs_cur[bus_pv_rep[b]];
+            for (int s = 0; s < 2; ++s) {
+                double cand = orig_v + ((s == 0) ? v_step : -v_step);
+                if (cand < vmin) cand = vmin;
+                if (cand > vmax) cand = vmax;
+                if (fabs(cand - orig_v) < 1e-6) continue;
+                double vs_try[ELE_GRID_MAX_GEN];
+                memcpy(vs_try, vs_cur, (size_t)ng * sizeof(double));
+                for (int j = 0; j < ng; ++j) {
+                    if (g->gen[j].bus_idx == b) vs_try[j] = cand;
+                }
+                double tpg[ELE_GRID_MAX_GEN], tv = 1e9;
+                int tf = 0;
+                ele_grid_pf_res_t tpf;
+                double tc = eval_primal_cost_and_viol(g, pg_cur, vs_try, vm_warm, va_warm, tpg, &tpf, &tf, &tv);
+                if (tpf.converged && tf && tc < cur_cost - 1e-4) {
+                    orig_v = cand;
+                    memcpy(vs_cur, vs_try, (size_t)ng * sizeof(double));
+                    memcpy(pg_full, tpg, (size_t)ng * sizeof(double));
+                    memcpy(vm_warm, tpf.vm, (size_t)N * sizeof(double));
+                    memcpy(va_warm, tpf.va_rad, (size_t)N * sizeof(double));
+                    cur_cost = tc;
+                    memcpy(pg_best, tpg, (size_t)ng * sizeof(double));
+                    memcpy(vs_best, vs_try, (size_t)ng * sizeof(double));
+                    *pf_best = tpf;
+                    *c_best_out = tc;
+                    improved = 1;
+                }
             }
         }
         if (!improved) break;
@@ -1516,7 +1606,7 @@ static int chordal_solve_inner(const ele_grid_t *g, const char *cert_out_path,
 
     /* 6. Chordal Dual ADMM */
     double rho = 0.05;
-    int n_admm = (N > 60) ? 1400 : 800;
+    int n_admm = (N > 60) ? 3200 : 800;
 
     /* Helper macro to adjust A_cur incrementally by dy * span */
     double best_lb_fp = -1e18;
