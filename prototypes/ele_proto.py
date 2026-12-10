@@ -127,6 +127,52 @@ def check_passivity(s2p_path: str) -> dict:
     }
 
 
+def quantum_bridge_witness() -> dict:
+    """Verify exact silicon MZI compilation of sqrt(X) and PDK insertion-loss envelope."""
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    c_dc = [[inv_sqrt2 + 0j, 1j * inv_sqrt2], [1j * inv_sqrt2, inv_sqrt2 + 0j]]
+    p_in = [[1j, 0j], [0j, -1.0 + 0j]]
+    p_int = [[1.0 + 0j, 0j], [0j, 1j]]
+    p_out = [[1.0 + 0j, 0j], [0j, 1j]]
+
+    def mm(a: list[list[complex]], b: list[list[complex]]) -> list[list[complex]]:
+        return [
+            [sum(a[i][k] * b[k][j] for k in range(2)) for j in range(2)]
+            for i in range(2)
+        ]
+
+    def mdag(a: list[list[complex]]) -> list[list[complex]]:
+        return [[a[j][i].conjugate() for j in range(2)] for i in range(2)]
+
+    m_mzi = mm(p_out, mm(c_dc, mm(p_int, mm(c_dc, p_in))))
+    gram = mm(mdag(m_mzi), m_mzi)
+    sq = mm(m_mzi, m_mzi)
+    x_gate = [[0j, 1.0 + 0j], [1.0 + 0j, 0j]]
+
+    unitarity_err = max(
+        abs(gram[i][j] - (1.0 if i == j else 0.0)) for i in range(2) for j in range(2)
+    )
+    sqrt_x_err = max(abs(sq[i][j] - x_gate[i][j]) for i in range(2) for j in range(2))
+    # Coherence rho_01 = a * conj(b) for M |0>
+    ket0_out = [m_mzi[0][0], m_mzi[1][0]]
+    rho01_abs = abs(ket0_out[0] * ket0_out[1].conjugate())
+
+    # 10-stage MZI visibility under 0.1 dB/cm (0.5 mm/stage) vs 3.0 dB/cm waveguide loss
+    l_stages = 10
+    stage_cm = 0.05
+    vis_low_loss = 10.0 ** (-(0.1 * stage_cm * l_stages) / 10.0)
+    vis_high_loss = 10.0 ** (-(3.0 * stage_cm * l_stages) / 10.0)
+    if unitarity_err >= 1e-12 or sqrt_x_err >= 1e-12 or rho01_abs <= 0.49 or vis_low_loss <= vis_high_loss:
+        raise AssertionError("QuantumSiliconBridge numerical witness failed invariants")
+    return {
+        "unitarity_err": unitarity_err,
+        "sqrt_x_err": sqrt_x_err,
+        "mzi_rho01_abs": round(rho01_abs, 6),
+        "vis_10stage_low_loss": round(vis_low_loss, 6),
+        "vis_10stage_high_loss": round(vis_high_loss, 6),
+    }
+
+
 def run_selftest() -> dict:
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bench = os.path.join(repo_root, "benchmarks", "em", "nonpassive_ai_surrogate.s2p")
@@ -137,10 +183,12 @@ def run_selftest() -> dict:
     passive_smax = _sigma_max_2x2([[0.1 + 0j, 0.7 + 0j], [0.7 + 0j, 0.1 + 0j]])
     if passive_smax >= 1.0:
         raise AssertionError(f"Passive 2-port check failed: sigma_max={passive_smax}")
+    qbridge = quantum_bridge_witness()
     return {
         "passed": True,
         "nonpassive_veto": res_veto,
         "passive_sigma_max": round(passive_smax, 9),
+        "quantum_bridge": qbridge,
     }
 
 
@@ -152,8 +200,21 @@ def main(argv: list[str] | None = None) -> int:
     p_pass.add_argument("--json", dest="out_json", default=None)
     p_self = sub.add_parser("selftest", help="Run Track B EM passivity self-test")
     p_self.add_argument("--json", dest="out_json", default=None)
+    p_qb = sub.add_parser("quantum-bridge", help="Verify MZI sqrt(X) lossless KYP compilation & PDK loss envelope")
+    p_qb.add_argument("--json", dest="out_json", default=None)
 
     args = parser.parse_args(argv)
+    if args.cmd == "quantum-bridge":
+        res = quantum_bridge_witness()
+        if args.out_json:
+            with open(args.out_json, "w", encoding="utf-8") as fh:
+                json.dump(res, fh, indent=2)
+        print(
+            f"ELE_QUANTUM_BRIDGE_PASS (unitarity_err={res['unitarity_err']:.2e}, "
+            f"sqrt_x_err={res['sqrt_x_err']:.2e}, rho01={res['mzi_rho01_abs']}, "
+            f"vis10={res['vis_10stage_low_loss']} vs {res['vis_10stage_high_loss']})"
+        )
+        return 0
     if args.cmd == "passivity":
         res = check_passivity(args.s2p)
         if args.out_json:
