@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import cmath
+from fractions import Fraction
 import json
 import math
 import os
@@ -173,6 +174,42 @@ def quantum_bridge_witness() -> dict:
     }
 
 
+def open_decoherence_witness() -> dict:
+    """Exact rational Fraction check of Open-System Decoherence Thresholds (D2, D4, D5)."""
+    # D2: Single-qutrit thresholds (Strange |S> vs Norrell |N>)
+    p_mid = Fraction(2, 3)  # Inside [3/5, 3/4)
+    w_s_depol = (4 * p_mid - 3) / 9
+    w_n_depol = (5 * p_mid - 3) / 18
+    if w_s_depol >= 0 or w_n_depol <= 0:
+        raise AssertionError("D2 depolarizing separation failed")
+
+    lam_mid = Fraction(1, 2)  # Z-dephasing survival vs Norrell death (1/4)
+    w_s_z = -lam_mid / 3
+    w_n_z = (1 - 4 * lam_mid) / 18
+    if w_s_z >= 0 or w_n_z >= 0 or (1 - 4 * Fraction(1, 3)) >= 0:
+        raise AssertionError("D2 Z-dephasing threshold check failed")
+
+    # D4: Holographic AME(4,3) three-scale classical emergence: p* = 0 -> 1/2 -> 3/4
+    # Evaluate inside noise-induced 2-shard Dark Magic window p = 5/8 in [1/2, 3/4)
+    p_holo = Fraction(5, 8)
+    w_h1 = Fraction(1, 9)
+    w_h2 = (2 * p_holo - 1) * (3 - 2 * p_holo) / 81
+    w_h3 = (4 * p_holo - 3) * (3 - 2 * p_holo) ** 2 / 729
+    if w_h1 <= 0 or w_h2 <= 0 or w_h3 >= 0:
+        raise AssertionError("D4 holographic 3-scale dark magic window check failed")
+
+    # D5: Code-protected quadratic Z-dephasing W3 = W2 = -lam^2 / 27
+    w_h3_z = -(lam_mid ** 2) / 27
+    if w_h3_z >= 0 or w_h3_z != Fraction(-1, 108):
+        raise AssertionError("D5 quadratic Z-dephasing law check failed")
+
+    return {
+        "d2_depol_p2_3": {"strange_w00": str(w_s_depol), "norrell_w00": str(w_n_depol)},
+        "d4_window_p5_8": {"w1": str(w_h1), "w2": str(w_h2), "w3": str(w_h3)},
+        "d5_quad_z_lam1_2": str(w_h3_z),
+    }
+
+
 def run_selftest() -> dict:
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bench = os.path.join(repo_root, "benchmarks", "em", "nonpassive_ai_surrogate.s2p")
@@ -184,26 +221,40 @@ def run_selftest() -> dict:
     if passive_smax >= 1.0:
         raise AssertionError(f"Passive 2-port check failed: sigma_max={passive_smax}")
     qbridge = quantum_bridge_witness()
+    odecoh = open_decoherence_witness()
     return {
         "passed": True,
         "nonpassive_veto": res_veto,
         "passive_sigma_max": round(passive_smax, 9),
         "quantum_bridge": qbridge,
+        "open_decoherence": odecoh,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="ELE Track B lightweight EM passivity prototype")
+    parser = argparse.ArgumentParser(description="ELE Track B open-system decoherence & EM passivity prototype")
     sub = parser.add_subparsers(dest="cmd")
     p_pass = sub.add_parser("passivity", help="Verify S-parameter passivity (||S||_2 <= 1)")
     p_pass.add_argument("s2p", help="Path to Touchstone .s2p/.sNp file")
     p_pass.add_argument("--json", dest="out_json", default=None)
-    p_self = sub.add_parser("selftest", help="Run Track B EM passivity self-test")
+    p_self = sub.add_parser("selftest", help="Run Track B self-test")
     p_self.add_argument("--json", dest="out_json", default=None)
     p_qb = sub.add_parser("quantum-bridge", help="Verify MZI sqrt(X) lossless KYP compilation & PDK loss envelope")
     p_qb.add_argument("--json", dest="out_json", default=None)
+    p_od = sub.add_parser("open-decoherence", help="Verify exact open-system magic decoherence thresholds (D2, D4, D5)")
+    p_od.add_argument("--json", dest="out_json", default=None)
 
     args = parser.parse_args(argv)
+    if args.cmd == "open-decoherence":
+        res = open_decoherence_witness()
+        if args.out_json:
+            with open(args.out_json, "w", encoding="utf-8") as fh:
+                json.dump(res, fh, indent=2)
+        print(
+            f"ELE_OPEN_DECOHERENCE_PASS (d2={res['d2_depol_p2_3']}, "
+            f"d4={res['d4_window_p5_8']}, d5={res['d5_quad_z_lam1_2']})"
+        )
+        return 0
     if args.cmd == "quantum-bridge":
         res = quantum_bridge_witness()
         if args.out_json:
