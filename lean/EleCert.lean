@@ -50,18 +50,9 @@ theorem sumFin_mul_right (n : Nat) (f : Fin n → Int) (c : Int) :
     sumFin n f * c = sumFin n (fun i => f i * c) :=
   (Flow.FiniteSum.sumFin_mul_right n f c).symm
 
-/-! ## 1. Vector Norms, Quadratic Forms & Integer Cholesky + SDD (`Flow.CholeskySDD` + `negPart`) -/
+/-! ## 1. Vector Norms, Quadratic Forms & Integer Cholesky + SDD (`Flow.CholeskySDD` + `Flow.Interval.negPart`) -/
 
-def negPart (x : Int) : Int :=
-  if x < 0 then x else 0
-
-theorem negPart_le (x : Int) : negPart x ≤ x := by
-  unfold negPart
-  split <;> omega
-
-theorem negPart_nonpos (x : Int) : negPart x ≤ 0 := by
-  unfold negPart
-  split <;> omega
+export Flow.Interval (negPart negPart_le negPart_nonpos)
 
 /-! ## 2. Pillar 1 — Electromagnetics Theorems (Theorems E4–E6) -/
 
