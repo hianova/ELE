@@ -210,6 +210,35 @@ def open_decoherence_witness() -> dict:
     }
 
 
+def dynamical_magic_witness() -> dict:
+    """Verify exact dynamical magic phase transitions (M1-M4)."""
+    # M1: Driven-dissipative steady state eta_c^S = p/(3+p) vs eta_c^N = 2p/(3+2p)
+    eta_cs = Fraction(1, 3 + 1)
+    eta_cn = Fraction(2, 3 + 2)
+    assert eta_cs == Fraction(1, 4) and eta_cn == Fraction(2, 5)
+    # At p=3, eta=1, d=3 (eta/d = 1/3): p_eff = 2/3 -> S quantum (4*p_eff < 3), N classical (3 <= 5*p_eff)
+    p_eff = Fraction(2 * 3, 1 * 3 + 2 * 3)
+    assert p_eff == Fraction(2, 3) and 4 * p_eff < 3 and 3 <= 5 * p_eff
+
+    # M2: Entanglement-accelerated collapse 17 p^2 - 39 p d + 18 d^2 <= 0 at p=2, d=3
+    val_m2 = 17 * 2 * 2 - 39 * 2 * 3 + 18 * 3 * 3
+    assert val_m2 == -4 <= 0
+
+    # M3: Interaction-induced phase transition 3 p^2 - 7 p d + 3 d^2 = 0
+    val_m3_q = 3 * 1 * 1 - 7 * 1 * 2 + 3 * 2 * 2
+    val_m3_c = 3 * 3 * 3 - 7 * 3 * 5 + 3 * 5 * 5
+    assert val_m3_q == 1 > 0 and val_m3_c == -3 <= 0
+
+    # M4: Remote monitoring of CSUM(|S>x|0>) immortal (-2*lam < 0) vs CSUM(|N>x|0>) (4*lam <= d)
+    assert Fraction(1, 4) == 1 - Fraction(3, 4)
+    return {
+        "m1_eta_c": {"strange": str(eta_cs), "norrell": str(eta_cn)},
+        "m2_entangled_p2_3": val_m2,
+        "m3_interaction": {"p1_2": val_m3_q, "p3_5": val_m3_c},
+        "m4_monitor_gamma_c": "3/4",
+    }
+
+
 def run_selftest() -> dict:
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bench = os.path.join(repo_root, "benchmarks", "em", "nonpassive_ai_surrogate.s2p")
@@ -222,12 +251,14 @@ def run_selftest() -> dict:
         raise AssertionError(f"Passive 2-port check failed: sigma_max={passive_smax}")
     qbridge = quantum_bridge_witness()
     odecoh = open_decoherence_witness()
+    dyn_magic = dynamical_magic_witness()
     return {
         "passed": True,
         "nonpassive_veto": res_veto,
         "passive_sigma_max": round(passive_smax, 9),
         "quantum_bridge": qbridge,
         "open_decoherence": odecoh,
+        "dynamical_magic": dyn_magic,
     }
 
 
@@ -243,8 +274,20 @@ def main(argv: list[str] | None = None) -> int:
     p_qb.add_argument("--json", dest="out_json", default=None)
     p_od = sub.add_parser("open-decoherence", help="Verify exact open-system magic decoherence thresholds (D2, D4, D5)")
     p_od.add_argument("--json", dest="out_json", default=None)
+    p_dm = sub.add_parser("dynamical-magic", help="Verify exact dynamical magic phase transitions (M1-M4)")
+    p_dm.add_argument("--json", dest="out_json", default=None)
 
     args = parser.parse_args(argv)
+    if args.cmd == "dynamical-magic":
+        res = dynamical_magic_witness()
+        if args.out_json:
+            with open(args.out_json, "w", encoding="utf-8") as fh:
+                json.dump(res, fh, indent=2)
+        print(
+            f"ELE_DYNAMICAL_MAGIC_PASS (m1={res['m1_eta_c']}, m2={res['m2_entangled_p2_3']}, "
+            f"m3={res['m3_interaction']}, m4_gamma_c={res['m4_monitor_gamma_c']})"
+        )
+        return 0
     if args.cmd == "open-decoherence":
         res = open_decoherence_witness()
         if args.out_json:

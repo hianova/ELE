@@ -1,6 +1,6 @@
 # ELE v11.1.0 — Open-System Contractive Channels, Classical Emergence & Passive Dual Bounds
 
-**Track-B Lean-First Formal Theory (`FLOW → QUA → ELE`, `4×` Lean 4 Modules, `0 sorry`, `leanchecker` Verified):**
+**Track-B Lean-First Formal Theory (`FLOW → QUA → ELE`, `5×` Lean 4 Modules, `0 sorry`, `leanchecker` Verified):**
 
 從早期「古典電路 vs. 量子電路雙生」升級為 **`nature` 的開放系統耗散壓縮與古典世界湧現層**——直接連結 [`PHY`](../PHY/README.md)（可逆對稱律）與 [`QUA`](../QUA/README.md)（封閉／等距疊加態、離散 Wigner 魔術負性與 `AME(4,3)` 全像隱藏），精確刻畫耗散通道（$S^\dagger S \preceq I$ / CPTP Kraus 通道）下量子魔術態塌縮進古典可模擬多胞形 $W \ge 0$ 的嚴格臨界地平線，同時保留被動多埠散射、Bode–Fano 限與交流電網鬆弛對偶證書。
 
@@ -14,7 +14,7 @@
 | **`QUA`** | Closed/isometric superposition & discrete Wigner magic (`Qua.WignerMagicTheory`, `Qua.HolographicMagicTheory`) | `ELE` imports `QUA` read-only without duplicating `EInt` / `phasePoint` / `holo3Encode` |
 | **`PHY`** | Closed reversible discrete universes, Yang–Baxter, & `AME(4,6)` | Unitary/reversible microscopic laws; no open-system dissipation |
 | **`GRID`** | Linear DC-OPF nodal LMP & BESS arbitrage (`GRID/theory/lean/Grid/GridTheory.lean`) | Independent repo with zero code dependency on `ELE` |
-| **`ELE`** (**This Repo**) | **Open-system contractive channels (`OpenSystemDecoherence.lean`), classical rail-clamp bridge (`QuantumSiliconBridge.lean`), & KYP / EM / AC-OPF dual certificates (`EleCert.lean`, `Ele.lean`)** | Owns dissipative channels ($S^\dagger S \preceq I$), classical emergence thresholds, & non-convex passive/network relaxations |
+| **`ELE`** (**This Repo**) | **Open-system contractive channels (`OpenSystemDecoherence.lean`), dynamical magic phase transitions (`DynamicalMagicPhase.lean`), classical rail-clamp bridge (`QuantumSiliconBridge.lean`), & KYP / EM / AC-OPF dual certificates (`EleCert.lean`, `Ele.lean`)** | Owns dissipative channels ($S^\dagger S \preceq I$), classical emergence thresholds, & non-convex passive/network relaxations |
 
 ---
 
@@ -34,6 +34,12 @@
     - 揭示**雜訊誘發之雙分片暗魔術視窗** $p/d \in [1/2, 3/4)$（`holo3_noise_induced_2shard_dark_magic_window`）：1 分片與全部 2 分片邊緣態皆已古典化，僅 3 體全域關聯保有一切魔術負性。
   - **`Theorem D5`（`AME(4,3)` 碼保護二次 $Z$-退相干律）**：同調奇偶約束 $a+b+c \equiv 0 \pmod 3$ 鎖定各碼字單一分片於 $|0\rangle$，使 3 分片全域與 2 分片約化 Wigner 值皆受保護為 $-\lambda^2 / (27 d^2)$（`holo3_dephaseZ_quadratic_protection`），免於三次 $\lambda^3$ 衰減。
 
+- [`lean/DynamicalMagicPhase.lean`](lean/DynamicalMagicPhase.lean) (**Pure-Init Lean 4.36.0, `Theorems M1–M4`**, imports `OpenSystemDecoherence`):
+  - **`Theorem M1`（驅動–耗散穩態魔術相變）**：交替去極化與 Magic 注入之穩態等價於有效去極化 $\mathcal{D}_{p_{\text{eff}}}$，給出精確相界 $\eta_c^S(p) = \frac{p}{3+p}$（`driven_steady_strange_phase_boundary`）與 $\eta_c^N(p) = \frac{2p}{3+2p}$（`driven_steady_norrell_phase_boundary`），並於 $p=d, \eta=d/3$ 嚴格分離。
+  - **`Theorem M2`（糾纏加速魔術塌縮 `17p^2 - 39pd + 18d^2 = 0`）**：雖然 Clifford `CSUM` 保留封閉魔術量，但在局域雜訊 $\mathcal{D}_p^{\otimes 2}$ 下，`CSUM(|S⟩⊗|S⟩)` 於 $p^* = (39 - 3\sqrt{33})/34 \approx 0.6402$（`csumSS_depol2_exact_threshold`）即全 81 點古典化，嚴格早於未糾纏態的 $p^* = 3/4$（於 $p/d = 2/3$ 嚴格分離）。
+  - **`Theorem M3`（從純古典態出發的互動誘導魔術相變 `3p^2 - 7pd + 3d^2 = 0`）**：由完全古典 $|+\rangle\otimes|+\rangle$ 經 $\mathbb{Z}[\omega]$ 非 Clifford 互動閘 `CP_ω` 與 `NL_cubic` 生成雙 qutrit 魔術，並在 $p^* = (7 - \sqrt{13})/6 \approx 0.5657$ 發生二次代數古典化相變（`cpOmega_depol2_exact_threshold`, `nlCubic_depol2_exact_threshold`）。
+  - **`Theorem M4`（遠端監測誘導之測量相變）**：單體邊際全為古典態的 `CSUM(|S⟩⊗|0⟩)` 與 `CSUM(|N⟩⊗|0⟩)` 對輔助位 $B$ 施加 $Z$-監測時，前者對所有 $\gamma < 1$ 永不滅（`csumS0_remote_monitor_immortal`），後者於精確臨界監測率 $\gamma_c = 3/4$ 古典化（`csumN0_remote_monitor_exact_threshold`）。
+
 - [`lean/QuantumSiliconBridge.lean`](lean/QuantumSiliconBridge.lean) (**Pure-Init, `0 Classical.choice`, `Q1–Q7`**): 2-port 無損 KYP 等價幺正演化（`lossless_kyp_iff_unitary_2port`）、被動嚴格耗散（`passive_loss_strict_dissipation`）、矽光子 MZI $\sqrt{X}$ 編譯與 CMOS rail-clamp 相干抹除（`cmos_rail_clamp_annihilates_mzi_coherence`）、$L$ 層 PDK 損耗包絡、LHV CHSH 上界 `|CHSH| ≤ 2`，及 `FLOW/core` 確定性控制時限。
 - [`lean/EleCert.lean`](lean/EleCert.lean) (**Imports `Flow.CholeskySDD` + `Flow.Interval`, `E1–E20`**): Cholesky-SDD PSD 認證（`E1–E3`）、多埠散射被動性與互易性（`E4–E6`）、Tellegen/Trapezoidal/SOA/Eye（`E7–E9`）、IPMSM/Shor-1 AC-OPF/PEBS Lyapunov/Chordal 弦圖團分解/Lasserre SOS-2/Poynting/KYP/Bode–Fano（`E10–E20`）。
 - [`Ele.lean`](Ele.lean): 純參數投影設定（`PdkSpec`：`sky130`, `euv7`, `sic800v`；`pdkSchema` 與 `flowCoreMorphism`）。
@@ -45,10 +51,11 @@
 ## Build & Verify
 
 ```sh
-make verify       # Compile & leanchecker-verify all 4 Lean modules + axiom audits + proto tests + auditor --strict
+make verify       # Compile & leanchecker-verify all 5 Lean modules + axiom audits + proto tests + auditor --strict
 make fast-verify  # Incremental Lean + prototype + auditor verification
 python3 prototypes/ele_proto.py selftest
 python3 prototypes/ele_proto.py open-decoherence
+python3 prototypes/ele_proto.py dynamical-magic
 ```
 
 ## License
