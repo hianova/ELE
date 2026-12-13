@@ -844,4 +844,132 @@ theorem markov_3state_tur_concrete_witness :
   · rw [hP, hWC, hWTV, hSQ]; decide
   · rw [hWC, hWTV, hSQU]; decide
 
+/-! ## Section 5: Adaptive Self-Rewriting Atlas (`@swap`) Thermodynamics -/
+
+/-- Thermodynamic budget descriptor comparing a fixed atlas (`fixedPenalty` per step,
+    zero chart swaps) against a self-rewriting `@swap` atlas (`adaptPenalty` per step plus
+    `kSwap` discrete chart switches each paying irreversible switching entropy `sigmaSwap`). -/
+structure SwapAtlasBudget where
+  fixedPenalty : Int
+  adaptPenalty : Int
+  sigmaSwap    : Int
+  horizon      : Nat
+  kSwap        : Nat
+  deriving DecidableEq, Repr
+
+/-- Total cumulative distortion/entropy penalty under a frozen fixed atlas (`kSwap = 0`). -/
+def SwapAtlasBudget.fixedTotalCost (b : SwapAtlasBudget) : Int :=
+  b.fixedPenalty * (b.horizon : Int)
+
+/-- Total cumulative penalty under an adaptive `@swap` atlas (`adaptPenalty * T + kSwap * sigmaSwap`). -/
+def SwapAtlasBudget.adaptTotalCost (b : SwapAtlasBudget) : Int :=
+  b.adaptPenalty * (b.horizon : Int) + (b.kSwap : Int) * b.sigmaSwap
+
+/-- **Theorem T17 (`schmitt_deadband_zero_chatter_swap_cost`)**:
+    Composes `Flow.Bundle.stepSchmitt` and `Flow.Bundle.pure_2jet_trapped_in_false_vacuum`:
+    inside the Schmitt hysteresis deadband `[zExit, zEnter)`, thermal fluctuations induce
+    zero state flips (`stepSchmitt = active`, chatter switching cost `0 * sigmaSwap = 0`),
+    whereas a fixed-sector geometric flow without `@swap` remains permanently trapped above
+    the false vacuum floor `0 < L.vacuumFloor c0.sector ≤ energy L (iterGeo F t c0)`. -/
+theorem schmitt_deadband_zero_chatter_swap_cost
+    (L : Landscape) (F : LocalGeometricFlow) (c0 : Config)
+    (hFalse : 0 < L.vacuumFloor c0.sector)
+    (zExit zEnter snr : Nat) (active : Bool) (hGe : zExit ≤ snr) (hLt : snr < zEnter)
+    (sigmaSwap : Int) (t : Nat) :
+    stepSchmitt zExit zEnter snr active = active ∧
+    (if (stepSchmitt zExit zEnter snr active != active) then sigmaSwap else 0) = 0 ∧
+    L.vacuumFloor c0.sector ≤ energy L (iterGeo F t c0) ∧
+    0 < energy L (iterGeo F t c0) := by
+  have hStep : stepSchmitt zExit zEnter snr active = active :=
+    schmitt_deadband_preserves_state zExit zEnter snr active hGe hLt
+  have hCost : (if (stepSchmitt zExit zEnter snr active != active) then sigmaSwap else 0) = 0 := by
+    rw [hStep]
+    simp
+  have hTrap := pure_2jet_trapped_in_false_vacuum L F c0 hFalse t
+  exact ⟨hStep, hCost, hTrap.1, hTrap.2⟩
+
+/-- **Theorem T18 (`adaptive_swap_atlas_iss_and_budget_separation`)**:
+    Exact algebraic & ISS threshold separation between adaptive `@swap` atlas rewriting and
+    fixed-atlas evolution:
+      1. Exact iff budget advantage: `b.adaptTotalCost < b.fixedTotalCost ↔
+         kSwap * sigmaSwap < (fixedPenalty - adaptPenalty) * horizon`.
+      2. **(Adaptive Advantage + KYP ISS Basin Retention)**: When the switching budget clears
+         `kSwap * sigmaSwap < (fixedPenalty - adaptPenalty) * horizon` AND the post-swap chart
+         satisfies `eps ≤ (denRho - numRho) * B`, the adaptive atlas simultaneously preserves
+         `V d ≤ denRho * B` at all depths `d` (`kyp_attractor_perturbation_stability`) and
+         strictly beats the fixed atlas in total thermodynamic cost.
+      3. **(Over-Switching / Chatter Breakdown)**: When excessive switching saturates or exceeds
+         `(fixedPenalty - adaptPenalty) * horizon ≤ kSwap * sigmaSwap`, switching entropy erases
+         all adaptive gains (`b.fixedTotalCost ≤ b.adaptTotalCost`). -/
+theorem adaptive_swap_atlas_iss_and_budget_separation
+    (b : SwapAtlasBudget)
+    (numRho denRho eps B : Int) (hPos : 0 ≤ numRho) (hCon : numRho < denRho)
+    (hEps : 0 ≤ eps) (hBasin : eps ≤ (denRho - numRho) * B)
+    (V : Nat → Int) (hV0 : V 0 ≤ denRho * B)
+    (hPert : ∀ k, denRho * V (k + 1) ≤ numRho * V k + denRho * eps) :
+    (b.adaptTotalCost < b.fixedTotalCost ↔
+      (b.kSwap : Int) * b.sigmaSwap < (b.fixedPenalty - b.adaptPenalty) * (b.horizon : Int)) ∧
+    (((b.kSwap : Int) * b.sigmaSwap < (b.fixedPenalty - b.adaptPenalty) * (b.horizon : Int)) →
+      b.adaptTotalCost < b.fixedTotalCost ∧ (∀ d : Nat, V d ≤ denRho * B)) ∧
+    (((b.fixedPenalty - b.adaptPenalty) * (b.horizon : Int) ≤ (b.kSwap : Int) * b.sigmaSwap) →
+      b.fixedTotalCost ≤ b.adaptTotalCost) := by
+  have hDiff : b.fixedTotalCost - b.adaptTotalCost =
+      (b.fixedPenalty - b.adaptPenalty) * (b.horizon : Int) - (b.kSwap : Int) * b.sigmaSwap := by
+    unfold SwapAtlasBudget.fixedTotalCost SwapAtlasBudget.adaptTotalCost
+    grind
+  refine ⟨?_, ?_, ?_⟩
+  · constructor <;> intro h <;> omega
+  · intro hAdv
+    exact ⟨by omega, kyp_attractor_perturbation_stability numRho denRho eps B
+      hPos hCon hEps hBasin V hV0 hPert⟩
+  · intro hChatter
+    omega
+
+/-- **Theorem T19 (`adaptive_swap_markov_tur_augmented_budget`)**:
+    Augments `discrete_markov_tur_cauchy_schwarz` with an explicit non-negative `@swap`
+    switching entropy reservoir `sigmaSwapScaled ≥ 0`:
+      1. Weighted edge current squared remains bounded by
+         `2 * P * weightedCurrent^2 ≤ weightedTrafficVar * (sigmaQuadScaled + sigmaSwapScaled)`
+         (reducing identically to `discrete_markov_tur_cauchy_schwarz` at `sigmaSwapScaled = 0`).
+      2. Concrete 3-way witness separating Fixed Atlas (`cost = 1000`), Schmitt `@swap`
+         (`kSwap = 2, sigmaSwap = 20 -> cost = 240 < 1000`), and Ungated Chatter
+         (`kSwap = 45 -> cost = 1100 > 1000`). -/
+theorem adaptive_swap_markov_tur_augmented_budget
+    (nE : Nat) (f b d : Fin nE → Int)
+    (hTraffic : ∀ e : Fin nE, 0 < f e + b e)
+    (sigmaSwapScaled : Int) (hSwapNonneg : 0 ≤ sigmaSwapScaled) :
+    let A : Fin nE → Int := fun e => f e + b e
+    let J : Fin nE → Int := fun e => f e - b e
+    let P : Int := prodFin nE A
+    let Q : Fin nE → Int := fun e => otherProdFin nE A e
+    let weightedCurrent : Int := Flow.FiniteSum.sumFin nE (fun e => d e * J e)
+    let weightedTrafficVar : Int := Flow.FiniteSum.sumFin nE (fun e => d e * d e * A e)
+    let sigmaQuadScaled : Int := Flow.FiniteSum.sumFin nE (fun e => 2 * (J e * J e) * Q e)
+    let bFixed : SwapAtlasBudget :=
+      { fixedPenalty := 10, adaptPenalty := 2, sigmaSwap := 20, horizon := 100, kSwap := 0 }
+    let bSchmitt : SwapAtlasBudget :=
+      { fixedPenalty := 10, adaptPenalty := 2, sigmaSwap := 20, horizon := 100, kSwap := 2 }
+    let bChatter : SwapAtlasBudget :=
+      { fixedPenalty := 10, adaptPenalty := 2, sigmaSwap := 20, horizon := 100, kSwap := 45 }
+    0 ≤ weightedTrafficVar ∧
+    2 * P * (weightedCurrent * weightedCurrent) ≤
+      weightedTrafficVar * (sigmaQuadScaled + sigmaSwapScaled) ∧
+    bSchmitt.adaptTotalCost = 240 ∧
+    bFixed.fixedTotalCost = 1000 ∧
+    bChatter.adaptTotalCost = 1100 ∧
+    bSchmitt.adaptTotalCost < bFixed.fixedTotalCost ∧
+    bFixed.fixedTotalCost < bChatter.adaptTotalCost := by
+  intro A J P Q weightedCurrent weightedTrafficVar sigmaQuadScaled bFixed bSchmitt bChatter
+  have hWtvNonneg : 0 ≤ weightedTrafficVar :=
+    Flow.FiniteSum.sumFin_nonneg nE (fun e => d e * d e * A e)
+      (fun e => Int.mul_nonneg (Flow.FiniteSum.int_sq_nonneg (d e)) (by dsimp [A]; have := hTraffic e; omega))
+  have hTur := discrete_markov_tur_cauchy_schwarz nE f b d hTraffic
+  obtain ⟨_, _, _, hTurBound, _⟩ := hTur
+  have hMon : weightedTrafficVar * sigmaQuadScaled ≤
+      weightedTrafficVar * (sigmaQuadScaled + sigmaSwapScaled) := by
+    apply Int.mul_le_mul_of_nonneg_left _ hWtvNonneg
+    omega
+  refine ⟨hWtvNonneg, Int.le_trans hTurBound hMon, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    simp [bSchmitt, bFixed, bChatter, SwapAtlasBudget.adaptTotalCost, SwapAtlasBudget.fixedTotalCost]
+
 end Ele.ThermodynamicOrder

@@ -83,6 +83,8 @@ test:
 	$(PYTHON) tests/test_thermo_kyp.py
 	$(PYTHON) prototypes/glauber_self_correcting_mc.py --selftest
 	$(PYTHON) tests/test_glauber_mc.py
+	$(PYTHON) prototypes/adaptive_atlas_thermo_probe.py --selftest
+	$(PYTHON) tests/test_adaptive_atlas_thermo.py
 
 verify: lean test
 	$(AUDITOR) scan -C . --bugs --strict
