@@ -42,6 +42,10 @@
          speed limit bounding squared L1 probability change by total activity × quadratic EP.
        - `markov_3state_tur_concrete_witness`: concrete 3-state driven ring (`f = 4, b = 1,
          J = 3, A = 5` per edge) proving positive current, strict DB breaking, and exact TUR saturation.
+    5. Adaptive Self-Rewriting Atlas (`@swap`) Thermodynamics:
+       - `schmitt_deadband_zero_chatter_swap_cost`: zero chatter cost in `[zExit, zEnter)` vs false-vacuum trap.
+       - `adaptive_swap_atlas_iss_and_budget_separation`: exact iff budget threshold + KYP ISS retention.
+       - `adaptive_swap_markov_tur_augmented_budget`: switching-entropy-augmented TUR + 3-way witness.
 -/
 import OpenSystemDecoherence
 import DynamicalMagicPhase
