@@ -1,6 +1,6 @@
 # ELE v11.1.0 — Open-System Contractive Channels, Classical Emergence & Passive Dual Bounds
 
-**Track-B Lean-First Formal Theory (`FLOW → QUA → ELE`, `5×` Lean 4 Modules, `0 sorry`, `leanchecker` Verified):**
+**Track-B Lean-First Formal Theory (`FLOW + INFO + QUA → ELE`, `6×` Lean 4 Modules, `0 sorry`, `leanchecker` Verified):**
 
 從早期「古典電路 vs. 量子電路雙生」升級為 **`nature` 的開放系統耗散壓縮與古典世界湧現層**——直接連結 [`PHY`](../PHY/README.md)（可逆對稱律）與 [`QUA`](../QUA/README.md)（封閉／等距疊加態、離散 Wigner 魔術負性與 `AME(4,3)` 全像隱藏），精確刻畫耗散通道（$S^\dagger S \preceq I$ / CPTP Kraus 通道）下量子魔術態塌縮進古典可模擬多胞形 $W \ge 0$ 的嚴格臨界地平線，同時保留被動多埠散射、Bode–Fano 限與交流電網鬆弛對偶證書。
 
@@ -14,7 +14,7 @@
 | **`QUA`** | Closed/isometric superposition & discrete Wigner magic (`Qua.WignerMagicTheory`, `Qua.HolographicMagicTheory`) | `ELE` imports `QUA` read-only without duplicating `EInt` / `phasePoint` / `holo3Encode` |
 | **`PHY`** | Closed reversible discrete universes, Yang–Baxter, & `AME(4,6)` | Unitary/reversible microscopic laws; no open-system dissipation |
 | **`GRID`** | Linear DC-OPF nodal LMP & BESS arbitrage (`GRID/theory/lean/Grid/GridTheory.lean`) | Independent repo with zero code dependency on `ELE` |
-| **`ELE`** (**This Repo**) | **Open-system contractive channels (`OpenSystemDecoherence.lean`), dynamical magic phase transitions (`DynamicalMagicPhase.lean`), classical rail-clamp bridge (`QuantumSiliconBridge.lean`), & KYP / EM / AC-OPF dual certificates (`EleCert.lean`, `Ele.lean`)** | Owns dissipative channels ($S^\dagger S \preceq I$), classical emergence thresholds, & non-convex passive/network relaxations |
+| **`ELE`** (**This Repo**) | **Open-system contractive channels (`OpenSystemDecoherence.lean`), dynamical magic phase transitions (`DynamicalMagicPhase.lean`), non-equilibrium thermodynamic order & KYP attractors (`ThermodynamicOrder.lean`), classical rail-clamp bridge (`QuantumSiliconBridge.lean`), & KYP / EM / AC-OPF dual certificates (`EleCert.lean`, `Ele.lean`)** | Owns dissipative channels ($S^\dagger S \preceq I$), classical emergence thresholds, thermodynamic self-correcting bounds, & non-convex passive/network relaxations |
 
 ---
 
@@ -40,10 +40,15 @@
   - **`Theorem M3`（從純古典態出發的互動誘導魔術相變 `3p^2 - 7pd + 3d^2 = 0`）**：由完全古典 $|+\rangle\otimes|+\rangle$ 經 $\mathbb{Z}[\omega]$ 非 Clifford 互動閘 `CP_ω` 與 `NL_cubic` 生成雙 qutrit 魔術，並在 $p^* = (7 - \sqrt{13})/6 \approx 0.5657$ 發生二次代數古典化相變（`cpOmega_depol2_exact_threshold`, `nlCubic_depol2_exact_threshold`）。
   - **`Theorem M4`（遠端監測誘導之測量相變）**：單體邊際全為古典態的 `CSUM(|S⟩⊗|0⟩)` 與 `CSUM(|N⟩⊗|0⟩)` 對輔助位 $B$ 施加 $Z$-監測時，前者對所有 $\gamma < 1$ 永不滅（`csumS0_remote_monitor_immortal`），後者於精確臨界監測率 $\gamma_c = 3/4$ 古典化（`csumN0_remote_monitor_exact_threshold`）。
 
+- [`lean/ThermodynamicOrder.lean`](lean/ThermodynamicOrder.lean) (**Pure-Init Lean 4.36.0**, imports `OpenSystemDecoherence`, `DynamicalMagicPhase`, `Info.QuantumBounds`, `Flow.CholeskySDD`, `Flow.Bundle`):
+  - **非平衡熱力學速限與驅動穩態地板**：`thermo_speed_limit_entropy_depth`、`passive_zero_drive_depth_collapse`（零驅動被動衰減於有限深度 `L_death` 崩塌），以及 `driven_steady_entropy_floor`（維持非古典魔術所需最小熵產生率 `(3d + p)σ̇ > pd`）。
+  - **有限溫自我修正閾值與 Eastin–Knill 熱力學代價**：`self_correcting_threshold_separation`（比較 2D 常數能壘與 3D 距離線性能壘 `topoBarrier`）及 `eastin_knill_thermo_magic_cost`（串聯 `QUA` Theorem H4 `holo3_eint_diag_transversal_no_magic` 與非 Clifford 注入熵流）。
+  - **KYP 耗散吸引子收斂與 ISS 擾動穩定性**：`kyp_sdd_contraction_margin`（透過 `Flow.CholeskySDD.checkCholeskySDD_sound` 認證 $D = s^2 I - M^T M$ 收縮裕度）、`kyp_attractor_exponential_contraction`、`kyp_attractor_perturbation_stability`（任意深度 $L$ 下之 Input-to-State Stability 盆域不逃逸），以及 `kyp_bundle_sqDist_attractor_contraction`。
 - [`lean/QuantumSiliconBridge.lean`](lean/QuantumSiliconBridge.lean) (**Pure-Init, `0 Classical.choice`, `Q1–Q7`**): 2-port 無損 KYP 等價幺正演化（`lossless_kyp_iff_unitary_2port`）、被動嚴格耗散（`passive_loss_strict_dissipation`）、矽光子 MZI $\sqrt{X}$ 編譯與 CMOS rail-clamp 相干抹除（`cmos_rail_clamp_annihilates_mzi_coherence`）、$L$ 層 PDK 損耗包絡、LHV CHSH 上界 `|CHSH| ≤ 2`，及 `FLOW/core` 確定性控制時限。
 - [`lean/EleCert.lean`](lean/EleCert.lean) (**Imports `Flow.CholeskySDD` + `Flow.Interval`, `E1–E20`**): Cholesky-SDD PSD 認證（`E1–E3`）、多埠散射被動性與互易性（`E4–E6`）、Tellegen/Trapezoidal/SOA/Eye（`E7–E9`）、IPMSM/Shor-1 AC-OPF/PEBS Lyapunov/Chordal 弦圖團分解/Lasserre SOS-2/Poynting/KYP/Bode–Fano（`E10–E20`）。
 - [`Ele.lean`](Ele.lean): 純參數投影設定（`PdkSpec`：`sky130`, `euv7`, `sic800v`；`pdkSchema` 與 `flowCoreMorphism`）。
 - [`prototypes/ele_proto.py`](prototypes/ele_proto.py): Stdlib 輕量驗證驅動程式，包含 Touchstone `.sNp` 奇異值被動性檢查／veto（`benchmarks/em/nonpassive_ai_surrogate.s2p`）、`quantum-bridge` 複數矩陣與插入損耗驗證，及 `open-decoherence` `fractions.Fraction` 精確有理數臨界驗證。
+- [`prototypes/thermo_kyp_probe.py`](prototypes/thermo_kyp_probe.py) & [`tests/test_thermo_kyp.py`](tests/test_thermo_kyp.py): 純 Python 3 stdlib KYP Cholesky-SDD 驗證器（`kyp_verify_sdd`）、定點 Q16.16 雙穩態耗散鎖存器（`KYPDissipativeLatch`）、3 輸入抗噪多數／同位閘（`KYPMajorityVoter`），以及跨 $d \in \{3,5,7\}$、$\beta$、$\dot{\Sigma}$、$L \in \{10,50,200\}$ 的 2D vs. 3D 自我修正掃描。
 - [`data/cardputer/`](data/cardputer/hardware_manifest.json): 保留的 ESP32-S3 硬體實測數據檔（`cardputer_thermal_rail.csv`, `cardputer_rf_csi.csv`, `cardputer_power_modes.csv`, `cardputer_gpio_rc_adc.csv`）。
 
 ---
@@ -51,11 +56,13 @@
 ## Build & Verify
 
 ```sh
-make verify       # Compile & leanchecker-verify all 5 Lean modules + axiom audits + proto tests + auditor --strict
-make fast-verify  # Incremental Lean + prototype + auditor verification
+make verify       # Compile & leanchecker-verify all 6 Lean modules + axiom audits + proto/KYP tests + auditor --strict
+make fast-verify  # Incremental Lean + prototype/KYP tests + auditor verification
 python3 prototypes/ele_proto.py selftest
 python3 prototypes/ele_proto.py open-decoherence
 python3 prototypes/ele_proto.py dynamical-magic
+python3 prototypes/thermo_kyp_probe.py --selftest
+python3 tests/test_thermo_kyp.py
 ```
 
 ## License
