@@ -81,6 +81,8 @@ test:
 	$(PYTHON) prototypes/ele_proto.py passivity benchmarks/em/nonpassive_ai_surrogate.s2p
 	$(PYTHON) prototypes/thermo_kyp_probe.py --selftest
 	$(PYTHON) tests/test_thermo_kyp.py
+	$(PYTHON) prototypes/glauber_self_correcting_mc.py --selftest
+	$(PYTHON) tests/test_glauber_mc.py
 
 verify: lean test
 	$(AUDITOR) scan -C . --bugs --strict

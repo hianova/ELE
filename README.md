@@ -44,11 +44,13 @@
   - **非平衡熱力學速限與驅動穩態地板**：`thermo_speed_limit_entropy_depth`、`passive_zero_drive_depth_collapse`（零驅動被動衰減於有限深度 `L_death` 崩塌），以及 `driven_steady_entropy_floor`（維持非古典魔術所需最小熵產生率 `(3d + p)σ̇ > pd`）。
   - **有限溫自我修正閾值與 Eastin–Knill 熱力學代價**：`self_correcting_threshold_separation`（比較 2D 常數能壘與 3D 距離線性能壘 `topoBarrier`）及 `eastin_knill_thermo_magic_cost`（串聯 `QUA` Theorem H4 `holo3_eint_diag_transversal_no_magic` 與非 Clifford 注入熵流）。
   - **KYP 耗散吸引子收斂與 ISS 擾動穩定性**：`kyp_sdd_contraction_margin`（透過 `Flow.CholeskySDD.checkCholeskySDD_sound` 認證 $D = s^2 I - M^T M$ 收縮裕度）、`kyp_attractor_exponential_contraction`、`kyp_attractor_perturbation_stability`（任意深度 $L$ 下之 Input-to-State Stability 盆域不逃逸），以及 `kyp_bundle_sqDist_attractor_contraction`。
+  - **離散馬可夫隨機熱力學與熱力學不確定關係（TUR）**：`markov_edge_ep_quad_nonneg`（邊熵產生非負且於細緻平衡 $f = b$ 時為零）、`discrete_markov_tur_cauchy_schwarz`（有限 $N$ 邊整數加權 Cauchy–Schwarz TUR，證明零熵產生平衡態強制淨流為零）、`markov_tv_transport_speed_limit`（離散連續方程下 $L_1$ Total-Variation / Wasserstein 傳輸速限），以及 `markov_3state_tur_concrete_witness`（3 態驅動環 $f=4, b=1, J=3, A=5$ 之精確 TUR 飽和見證）。
 - [`lean/QuantumSiliconBridge.lean`](lean/QuantumSiliconBridge.lean) (**Pure-Init, `0 Classical.choice`, `Q1–Q7`**): 2-port 無損 KYP 等價幺正演化（`lossless_kyp_iff_unitary_2port`）、被動嚴格耗散（`passive_loss_strict_dissipation`）、矽光子 MZI $\sqrt{X}$ 編譯與 CMOS rail-clamp 相干抹除（`cmos_rail_clamp_annihilates_mzi_coherence`）、$L$ 層 PDK 損耗包絡、LHV CHSH 上界 `|CHSH| ≤ 2`，及 `FLOW/core` 確定性控制時限。
 - [`lean/EleCert.lean`](lean/EleCert.lean) (**Imports `Flow.CholeskySDD` + `Flow.Interval`, `E1–E20`**): Cholesky-SDD PSD 認證（`E1–E3`）、多埠散射被動性與互易性（`E4–E6`）、Tellegen/Trapezoidal/SOA/Eye（`E7–E9`）、IPMSM/Shor-1 AC-OPF/PEBS Lyapunov/Chordal 弦圖團分解/Lasserre SOS-2/Poynting/KYP/Bode–Fano（`E10–E20`）。
 - [`Ele.lean`](Ele.lean): 純參數投影設定（`PdkSpec`：`sky130`, `euv7`, `sic800v`；`pdkSchema` 與 `flowCoreMorphism`）。
 - [`prototypes/ele_proto.py`](prototypes/ele_proto.py): Stdlib 輕量驗證驅動程式，包含 Touchstone `.sNp` 奇異值被動性檢查／veto（`benchmarks/em/nonpassive_ai_surrogate.s2p`）、`quantum-bridge` 複數矩陣與插入損耗驗證，及 `open-decoherence` `fractions.Fraction` 精確有理數臨界驗證。
 - [`prototypes/thermo_kyp_probe.py`](prototypes/thermo_kyp_probe.py) & [`tests/test_thermo_kyp.py`](tests/test_thermo_kyp.py): 純 Python 3 stdlib KYP Cholesky-SDD 驗證器（`kyp_verify_sdd`）、定點 Q16.16 雙穩態耗散鎖存器（`KYPDissipativeLatch`）、3 輸入抗噪多數／同位閘（`KYPMajorityVoter`），以及跨 $d \in \{3,5,7\}$、$\beta$、$\dot{\Sigma}$、$L \in \{10,50,200\}$ 的 2D vs. 3D 自我修正掃描。
+- [`prototypes/glauber_self_correcting_mc.py`](prototypes/glauber_self_correcting_mc.py) & [`tests/test_glauber_mc.py`](tests/test_glauber_mc.py): 純 Python 3 stdlib 有限溫 Glauber 熱浴 Monte Carlo 模擬器與離散馬可夫 TUR 經驗驗證器——驗證 1D（$dE=4$ 常數能壘無成長）vs. 2D Ising（$\beta > \beta_c$ 隨 $L$ 成長）、2D Toric 弦激發 vs. 3D 立方膜能壘之指數級熱穩定分離，以及 3 態驅動環（$f=4, b=1$）經驗 TUR $2\langle J\rangle^2/\mathrm{Var}(J) \le \Sigma_{\text{quad}} \le \Sigma_{\text{KL}}$。
 - [`data/cardputer/`](data/cardputer/hardware_manifest.json): 保留的 ESP32-S3 硬體實測數據檔（`cardputer_thermal_rail.csv`, `cardputer_rf_csi.csv`, `cardputer_power_modes.csv`, `cardputer_gpio_rc_adc.csv`）。
 
 ---
@@ -63,6 +65,8 @@ python3 prototypes/ele_proto.py open-decoherence
 python3 prototypes/ele_proto.py dynamical-magic
 python3 prototypes/thermo_kyp_probe.py --selftest
 python3 tests/test_thermo_kyp.py
+python3 prototypes/glauber_self_correcting_mc.py --selftest
+python3 tests/test_glauber_mc.py
 ```
 
 ## License
