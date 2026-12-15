@@ -1,6 +1,6 @@
 # ELE v11.1.0 — Open-System Contractive Channels, Classical Emergence & Passive Dual Bounds
 
-**Track-B Lean-First Formal Theory (`FLOW + INFO + QUA → ELE`, `6×` Lean 4 Modules, `0 sorry`, `leanchecker` Verified):**
+**Track-B Lean-First Formal Theory (`FLOW + INFO + QUA → ELE`, `7×` Lean 4 Modules, `0 sorry`, `leanchecker` Verified):**
 
 從早期「古典電路 vs. 量子電路雙生」升級為 **`nature` 的開放系統耗散壓縮與古典世界湧現層**——直接連結 [`PHY`](../PHY/README.md)（可逆對稱律）與 [`QUA`](../QUA/README.md)（封閉／等距疊加態、離散 Wigner 魔術負性與 `AME(4,3)` 全像隱藏），精確刻畫耗散通道（$S^\dagger S \preceq I$ / CPTP Kraus 通道）下量子魔術態塌縮進古典可模擬多胞形 $W \ge 0$ 的嚴格臨界地平線，同時保留被動多埠散射、Bode–Fano 限與交流電網鬆弛對偶證書。
 
@@ -14,7 +14,7 @@
 | **`QUA`** | Closed/isometric superposition & discrete Wigner magic (`Qua.WignerMagicTheory`, `Qua.HolographicMagicTheory`) | `ELE` imports `QUA` read-only without duplicating `EInt` / `phasePoint` / `holo3Encode` |
 | **`PHY`** | Closed reversible discrete universes, Yang–Baxter, & `AME(4,6)` | Unitary/reversible microscopic laws; no open-system dissipation |
 | **`GRID`** | Linear DC-OPF nodal LMP & BESS arbitrage (`GRID/theory/lean/Grid/GridTheory.lean`) | Independent repo with zero code dependency on `ELE` |
-| **`ELE`** (**This Repo**) | **Open-system contractive channels (`OpenSystemDecoherence.lean`), dynamical magic phase transitions (`DynamicalMagicPhase.lean`), non-equilibrium thermodynamic order & KYP attractors (`ThermodynamicOrder.lean`), classical rail-clamp bridge (`QuantumSiliconBridge.lean`), & KYP / EM / AC-OPF dual certificates (`EleCert.lean`, `Ele.lean`)** | Owns dissipative channels ($S^\dagger S \preceq I$), classical emergence thresholds, thermodynamic self-correcting bounds, & non-convex passive/network relaxations |
+| **`ELE`** (**This Repo**) | **Open-system contractive channels (`OpenSystemDecoherence.lean`), dynamical magic phase transitions (`DynamicalMagicPhase.lean`), non-equilibrium thermodynamic order & KYP attractors (`ThermodynamicOrder.lean`), physical causal/Landauer call-DAG admissibility (`CausalThermoDAG.lean`), classical rail-clamp bridge (`QuantumSiliconBridge.lean`), & KYP / EM / AC-OPF dual certificates (`EleCert.lean`, `Ele.lean`)** | Owns dissipative channels ($S^\dagger S \preceq I$), classical emergence thresholds, thermodynamic self-correcting & Landauer bounds, & non-convex passive/network relaxations |
 
 ---
 
@@ -46,7 +46,12 @@
   - **KYP 耗散吸引子收斂與 ISS 擾動穩定性**：`kyp_sdd_contraction_margin`（透過 `Flow.CholeskySDD.checkCholeskySDD_sound` 認證 $D = s^2 I - M^T M$ 收縮裕度）、`kyp_attractor_exponential_contraction`、`kyp_attractor_perturbation_stability`（任意深度 $L$ 下之 Input-to-State Stability 盆域不逃逸），以及 `kyp_bundle_sqDist_attractor_contraction`。
   - **離散馬可夫隨機熱力學與熱力學不確定關係（TUR）**：`markov_edge_ep_quad_nonneg`（邊熵產生非負且於細緻平衡 $f = b$ 時為零）、`discrete_markov_tur_cauchy_schwarz`（有限 $N$ 邊整數加權 Cauchy–Schwarz TUR，證明零熵產生平衡態強制淨流為零）、`markov_tv_transport_speed_limit`（離散連續方程下 $L_1$ Total-Variation / Wasserstein 傳輸速限），以及 `markov_3state_tur_concrete_witness`（3 態驅動環 $f=4, b=1, J=3, A=5$ 之精確 TUR 飽和見證）。
   - **自重寫圖冊（`@swap`）非平衡熱力學（Theorems `T17–T19`）**：`schmitt_deadband_zero_chatter_swap_cost`（串聯 `Flow.Bundle.stepSchmitt` 與 `pure_2jet_trapped_in_false_vacuum`，證明死區 `[zExit, zEnter)` 零抖動成本而固定圖冊陷入假真空）、`adaptive_swap_atlas_iss_and_budget_separation`（精確 iff 相界 `kSwap * sigmaSwap < (fixedPenalty - adaptPenalty) * horizon` 搭配 KYP ISS 盆域不逃逸），以及 `adaptive_swap_markov_tur_augmented_budget`（含顯式切換熵庫 `sigmaSwapScaled` 的擴充 TUR 與固定/Schmitt/無遲滯抖動三方見證）。
-- [`lean/QuantumSiliconBridge.lean`](lean/QuantumSiliconBridge.lean) (**Pure-Init, `0 Classical.choice`, `Q1–Q7`**): 2-port 無損 KYP 等價幺正演化（`lossless_kyp_iff_unitary_2port`）、被動嚴格耗散（`passive_loss_strict_dissipation`）、矽光子 MZI $\sqrt{X}$ 編譯與 CMOS rail-clamp 相干抹除（`cmos_rail_clamp_annihilates_mzi_coherence`）、$L$ 層 PDK 損耗包絡、LHV CHSH 上界 `|CHSH| ≤ 2`，及 `FLOW/core` 確定性控制時限。
+- [`lean/CausalThermoDAG.lean`](lean/CausalThermoDAG.lean) (**Pure-Init Lean 4.37.0, `Theorems C1–C3`**, imports `ThermodynamicOrder`, `Info.Causal`, `Info.Emergence`):
+  - **Theorem C1（局域 `FLOW` 磚牆呼叫 DAG 之嚴格光錐無超光速）**：`brickwall_dag_strict_lightcone_nosignaling`、`superluminal_influence_vanishes_outside_cone`、`superluminal_influence_witnesses_nonlocal_dag`。
+  - **Theorem C2（`FLOW → ELE` 組合 Landauer 擦除與環境容量下界）**：`reversible_embedding_fiber_cardinality`（對任何將 $r$ 個微態坍縮為單一巨觀輸出之 `IsLumpable` 或巨觀步驟，任何微觀可逆嵌入強制輸出至少 $r$ 個兩兩相異之環境微態 `r ≤ E`）、`landauer_k_to_1_heat_floor`、`erasure_lumpable_macro_requires_env_capacity`。
+  - **Theorem C3（光錐 × Bekenstein × Landauer 聯合呼叫 DAG 容量上限）**：`physical_dag_admissibility_ceiling`、`zero_dissipation_erasure_inadmissible`、`area_overflow_inadmissible`、`lightcone_volume_growth_admits_capacity_scaling`。
+- [`prototypes/causal_thermo_dag_probe.py`](prototypes/causal_thermo_dag_probe.py) & [`tests/test_causal_thermo_dag.py`](tests/test_causal_thermo_dag.py): 純 Python 3 stdlib 數值否證探針（3+1D 超立方晶格 LIV 各向異性曲線、`(3,1)` 維度穩定矩陣、指針基底洩漏與局域/Bell 分解純度分離、磚牆光錐與 Landauer 纖維檢驗）。
+- [`lean/QuantumSiliconBridge.lean`](lean/QuantumSiliconBridge.lean) (**Pure-Init, `0 sorry`, `Q1–Q7`**): 2-port 無損 KYP 等價幺正演化（`lossless_kyp_iff_unitary_2port`）、被動嚴格耗散（`passive_loss_strict_dissipation`）、矽光子 MZI $\sqrt{X}$ 編譯與 CMOS rail-clamp 相干抹除（`cmos_rail_clamp_annihilates_mzi_coherence`）、$L$ 層 PDK 損耗包絡、LHV CHSH 上界 `|CHSH| ≤ 2`，及 `FLOW/core` 確定性控制時限。
 - [`lean/EleCert.lean`](lean/EleCert.lean) (**Imports `Flow.CholeskySDD` + `Flow.Interval`, `E1–E20`**): Cholesky-SDD PSD 認證（`E1–E3`）、多埠散射被動性與互易性（`E4–E6`）、Tellegen/Trapezoidal/SOA/Eye（`E7–E9`）、IPMSM/Shor-1 AC-OPF/PEBS Lyapunov/Chordal 弦圖團分解/Lasserre SOS-2/Poynting/KYP/Bode–Fano（`E10–E20`）。
 - [`Ele.lean`](Ele.lean): 純參數投影設定（`PdkSpec`：`sky130`, `euv7`, `sic800v`；`pdkSchema` 與 `flowCoreMorphism`）。
 - [`prototypes/ele_proto.py`](prototypes/ele_proto.py): Stdlib 輕量驗證驅動程式，包含 Touchstone `.sNp` 奇異值被動性檢查／veto（`benchmarks/em/nonpassive_ai_surrogate.s2p`）、`quantum-bridge` 複數矩陣與插入損耗驗證，及 `open-decoherence` `fractions.Fraction` 精確有理數臨界驗證。
@@ -60,7 +65,7 @@
 ## Build & Verify
 
 ```sh
-make verify       # Compile & leanchecker-verify all 6 Lean modules + axiom audits + proto/KYP tests + auditor --strict
+make verify       # Compile & leanchecker-verify all 7 Lean modules + axiom audits + proto/KYP tests + auditor --strict
 make fast-verify  # Incremental Lean + prototype/KYP tests + auditor verification
 python3 prototypes/ele_proto.py selftest
 python3 prototypes/ele_proto.py open-decoherence
@@ -71,6 +76,8 @@ python3 prototypes/glauber_self_correcting_mc.py --selftest
 python3 tests/test_glauber_mc.py
 python3 prototypes/adaptive_atlas_thermo_probe.py --selftest
 python3 tests/test_adaptive_atlas_thermo.py
+python3 prototypes/causal_thermo_dag_probe.py --selftest
+python3 tests/test_causal_thermo_dag.py
 ```
 
 ## License
