@@ -6,10 +6,14 @@ from __future__ import annotations
 import argparse
 import cmath
 from fractions import Fraction
+import hashlib
 import json
 import math
 import os
+from pathlib import Path
+import subprocess
 import sys
+import tempfile
 
 
 def _pair_to_complex(a: float, b: float, fmt: str) -> complex:
@@ -239,6 +243,24 @@ def dynamical_magic_witness() -> dict:
     }
 
 
+def check_info_payload_inf1(csv_path: Path) -> dict:
+    """Verify bit-exact INFO `INF1` compression on structured Cardputer telemetry tables."""
+    info_bin = csv_path.resolve().parent.parent.parent / "INFO" / "build" / "info"
+    if not info_bin.is_file() or not csv_path.is_file():
+        return {"skipped": True}
+    raw_bytes = csv_path.read_bytes()
+    with tempfile.TemporaryDirectory(prefix="ele_inf1_") as td:
+        inf_p = Path(td) / "modes.inf"
+        dec_p = Path(td) / "modes.dec"
+        subprocess.run([str(info_bin), "compress", str(csv_path), str(inf_p)], check=True, capture_output=True)
+        subprocess.run([str(info_bin), "decompress", str(inf_p), str(dec_p)], check=True, capture_output=True)
+        assert hashlib.sha256(dec_p.read_bytes()).digest() == hashlib.sha256(raw_bytes).digest()
+        inf_sz = inf_p.stat().st_size
+        ratio = float(len(raw_bytes)) / float(max(1, inf_sz))
+        assert ratio >= 2.0, f"Expected >=2.0x INF1 gain on {csv_path.name}, got {ratio:.2f}x"
+        return {"raw_bytes": len(raw_bytes), "inf_bytes": inf_sz, "ratio": round(ratio, 2)}
+
+
 def run_selftest() -> dict:
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bench = os.path.join(repo_root, "benchmarks", "em", "nonpassive_ai_surrogate.s2p")
@@ -252,6 +274,7 @@ def run_selftest() -> dict:
     qbridge = quantum_bridge_witness()
     odecoh = open_decoherence_witness()
     dyn_magic = dynamical_magic_witness()
+    inf1 = check_info_payload_inf1(Path(repo_root) / "data" / "cardputer" / "cardputer_power_modes.csv")
     return {
         "passed": True,
         "nonpassive_veto": res_veto,
@@ -259,6 +282,7 @@ def run_selftest() -> dict:
         "quantum_bridge": qbridge,
         "open_decoherence": odecoh,
         "dynamical_magic": dyn_magic,
+        "info_inf1": inf1,
     }
 
 
