@@ -97,6 +97,7 @@ test:
 	$(PYTHON) tests/test_adaptive_atlas_thermo.py
 	$(PYTHON) prototypes/causal_thermo_dag_probe.py --selftest
 	$(PYTHON) tests/test_causal_thermo_dag.py
+	$(PYTHON) prototypes/adiabatic_energy_probe.py --selftest
 
 verify: test
 	$(AUDITOR) scan -C . --bugs --strict
