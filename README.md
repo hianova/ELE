@@ -1,5 +1,7 @@
 # ELE v11.1.0 — Open-System Contractive Channels, Classical Emergence & Passive Dual Bounds
 
+> **Status: Frozen Research Archive** — Completed formal theory and energy-efficiency benchmarks; retained read-only with no active maintenance or downstream dependency locks.
+
 **Track-B Lean-First Formal Theory (`FLOW + INFO + QUA → ELE`, `7×` Lean 4 Modules, `0 sorry`, `leanchecker` Verified):**
 
 從早期「古典電路 vs. 量子電路雙生」升級為 **`nature` 的開放系統耗散壓縮與古典世界湧現層**——直接連結 [`PHY`](../PHY/README.md)（可逆對稱律）與 [`QUA`](../QUA/README.md)（封閉／等距疊加態、離散 Wigner 魔術負性與 `AME(4,3)` 全像隱藏），精確刻畫耗散通道（$S^\dagger S \preceq I$ / CPTP Kraus 通道）下量子魔術態塌縮進古典可模擬多胞形 $W \ge 0$ 的嚴格臨界地平線，同時保留被動多埠散射、Bode–Fano 限與交流電網鬆弛對偶證書。
