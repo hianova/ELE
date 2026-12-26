@@ -15,7 +15,6 @@
 | **`FLOW`** | Domain-free Lean 4 math (`Flow.Core`, `Flow.Interval`, `Flow.CholeskySDD`, `Flow.Schema`, `Flow.Morphism`) | Supplies interval, Cholesky-SDD & fiber primitives only |
 | **`QUA`** | Closed/isometric superposition & discrete Wigner magic (`Qua.WignerMagicTheory`, `Qua.HolographicMagicTheory`) | `ELE` imports `QUA` read-only without duplicating `EInt` / `phasePoint` / `holo3Encode` |
 | **`PHY`** | Closed reversible discrete universes, Yang–Baxter, & `AME(4,6)` | Unitary/reversible microscopic laws; no open-system dissipation |
-| **`GRID`** | Linear DC-OPF nodal LMP & BESS arbitrage (`GRID/theory/lean/Grid/GridTheory.lean`) | Independent repo with zero code dependency on `ELE` |
 | **`ELE`** (**This Repo**) | **Open-system contractive channels (`OpenSystemDecoherence.lean`), dynamical magic phase transitions (`DynamicalMagicPhase.lean`), non-equilibrium thermodynamic order & KYP attractors (`ThermodynamicOrder.lean`), physical causal/Landauer call-DAG admissibility (`CausalThermoDAG.lean`), classical rail-clamp bridge (`QuantumSiliconBridge.lean`), & KYP / EM / AC-OPF dual certificates (`EleCert.lean`, `Ele.lean`)** | Owns dissipative channels ($S^\dagger S \preceq I$), classical emergence thresholds, thermodynamic self-correcting & Landauer bounds, & non-convex passive/network relaxations |
 
 ---
